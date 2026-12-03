@@ -75,7 +75,6 @@ func TestIngestRefusalsByReason(t *testing.T) {
 // A throttled search is retried (bounded) and succeeds when the throttle
 // clears; a persistent throttle is reported as a throttle, not a failure.
 func TestSearchFairUseThrottle(t *testing.T) {
-	throttled := `{"code":429,"reason":"fair_use_search_throttled","error":"slow down","retry_after_seconds":30}`
 	run := func(t *testing.T, throttledCalls int32, throttled string) (GrillSearchOutput, int32, []time.Duration) {
 		var calls int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -103,34 +102,35 @@ func TestSearchFairUseThrottle(t *testing.T) {
 		return out, atomic.LoadInt32(&calls), waits
 	}
 
-	t.Run("recovers after one throttle, wait is capped", func(t *testing.T) {
-		out, calls, waits := run(t, 1, throttled)
-		if out.Error != "" || calls != 2 {
-			t.Fatalf("error=%q calls=%d, want success on call 2", out.Error, calls)
-		}
-		if len(waits) != 1 || waits[0] != searchThrottleMaxWait {
-			t.Fatalf("waits=%v, want one wait capped at %v", waits, searchThrottleMaxWait)
-		}
-	})
-	t.Run("huge or non-positive retry hints neither overflow nor retry at once", func(t *testing.T) {
-		for _, secs := range []string{"9999999999999", "0", "-5"} {
-			body := `{"code":429,"reason":"fair_use_search_throttled","error":"x","retry_after_seconds":` + secs + `}`
-			_, calls, waits := run(t, 1, body)
-			if calls != 2 || len(waits) != 1 || waits[0] <= 0 || waits[0] > searchThrottleMaxWait {
-				t.Fatalf("retry_after_seconds=%s: calls=%d waits=%v, want one wait in (0, %v]", secs, calls, waits, searchThrottleMaxWait)
+	body := func(secs string) string {
+		return `{"code":429,"reason":"fair_use_search_throttled","error":"slow down","retry_after_seconds":` + secs + `}`
+	}
+	t.Run("a hint above the inline cap is returned at once, no retry", func(t *testing.T) {
+		for _, secs := range []string{"30", "11", "9999999999999"} {
+			out, calls, waits := run(t, 100, body(secs))
+			if calls != 1 || len(waits) != 0 {
+				t.Fatalf("hint %s: calls=%d waits=%v, want 1 call and no wait", secs, calls, waits)
+			}
+			if out.Code != CodeFairUseSearchThrottled || !out.Retryable || out.RetryAfterSeconds <= 10 {
+				t.Fatalf("hint %s: code=%q retryable=%v after=%d", secs, out.Code, out.Retryable, out.RetryAfterSeconds)
 			}
 		}
 	})
-	t.Run("persistent throttle is reported as throttled and retryable", func(t *testing.T) {
-		out, calls, _ := run(t, 100, throttled)
-		if calls != int32(1+searchThrottleRetries) {
-			t.Fatalf("calls=%d, want %d", calls, 1+searchThrottleRetries)
+	t.Run("a hint within the cap is retried after exactly that wait", func(t *testing.T) {
+		for secs, want := range map[string]time.Duration{"3": 3 * time.Second, "10": 10 * time.Second, "0": 5 * time.Second, "-5": 5 * time.Second} {
+			out, calls, waits := run(t, 1, body(secs))
+			if out.Error != "" || calls != 2 || len(waits) != 1 || waits[0] != want {
+				t.Fatalf("hint %s: error=%q calls=%d waits=%v, want success on call 2 after %v", secs, out.Error, calls, waits, want)
+			}
 		}
-		if out.Code != CodeFairUseSearchThrottled || !out.Retryable || out.RetryAfterSeconds != 30 {
-			t.Fatalf("code=%q retryable=%v after=%d", out.Code, out.Retryable, out.RetryAfterSeconds)
+	})
+	t.Run("persistent short throttle stops after the retry bound", func(t *testing.T) {
+		out, calls, waits := run(t, 100, body("3"))
+		if calls != int32(1+searchThrottleRetries) || len(waits) != searchThrottleRetries {
+			t.Fatalf("calls=%d waits=%v, want %d calls", calls, waits, 1+searchThrottleRetries)
 		}
-		if !strings.Contains(out.Error, "throttled") {
-			t.Fatalf("message should say throttled: %s", out.Error)
+		if out.Code != CodeFairUseSearchThrottled || !out.Retryable || out.RetryAfterSeconds != 3 || !strings.Contains(out.Error, "throttled") {
+			t.Fatalf("code=%q retryable=%v after=%d: %s", out.Code, out.Retryable, out.RetryAfterSeconds, out.Error)
 		}
 	})
 }
@@ -275,40 +275,39 @@ func TestIngestUnavailableDoesNotNameJobsStatus(t *testing.T) {
 func TestStatusDetailShapes(t *testing.T) {
 	tests := []struct {
 		name, detail string
-		wantText     string
+		errText      string
 		wantPaused   bool
 	}{
-		{"string", `"fair use: ingest paused"`, "fair use: ingest paused", true},
-		{"object error", `{"error":"Fair Use: Ingest Paused"}`, "Fair Use: Ingest Paused", true},
-		{"object message", `{"message":"invalid input"}`, "invalid input", false},
-		{"object other fields", `{"x":1}`, `{"x":1}`, false},
-		{"array", `["a","b"]`, `["a","b"]`, false},
-		{"null", `null`, "", false},
-		{"number", `42`, "42", false},
-		{"object with host", `{"error":"502 from internal-host.corp.example"}`, "502 from internal-host.corp.example", false},
-		{"string with host", `"502 bad gateway internal-host.corp.example"`, "502 bad gateway internal-host.corp.example", false},
-		{"long object is truncated", `{"x":"` + strings.Repeat("y", 400) + `"}`, "", false},
+		{name: "string", detail: `"fair use: ingest paused"`, wantPaused: true},
+		{name: "object error", detail: `{"error":"Fair Use: Ingest Paused"}`, wantPaused: true},
+		{name: "object message", detail: `{"message":"invalid input"}`},
+		{name: "object other fields", detail: `{"x":1}`},
+		{name: "array", detail: `["a","b"]`},
+		{name: "null", detail: `null`},
+		{name: "number", detail: `42`},
+		{name: "object with host", detail: `{"error":"502 from internal-host.corp.example"}`},
+		{name: "string with host", detail: `"502 bad gateway internal-host.corp.example"`},
+		{name: "marker in message after another field", detail: `{"error":"too many requests","message":"fair use: ingest paused"}`, wantPaused: true},
+		{name: "error text unrelated, marker only in detail", detail: `"fair use: ingest paused"`, errText: "429 Too Many Requests", wantPaused: true},
+		{name: "marker after 400 chars of other fields", detail: `{"a":"` + strings.Repeat("y", 400) + `","message":"fair use: ingest paused"}`, wantPaused: true},
+		{name: "long unrelated object", detail: `{"x":"` + strings.Repeat("y", 400) + `"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			ev := `{"status":"failed","is_terminal":true,"error":"boom","detail":` + tt.detail + `}`
+			if tt.errText == "" {
+				tt.errText = "boom"
+			}
+			ev := `{"status":"failed","is_terminal":true,"error":"` + tt.errText + `","detail":` + tt.detail + `}`
 			var s jobStatusFull
 			if err := json.Unmarshal([]byte(ev), &s); err != nil {
 				t.Fatalf("detail shape invalidated the status: %v", err)
 			}
-			if s.Status != "failed" || !s.IsTerminal || s.Error != "boom" {
-				t.Fatalf("status fields damaged: %+v", s)
-			}
-			if tt.wantText != "" && s.Detail != tt.wantText {
-				t.Fatalf("Detail = %q, want %q", s.Detail, tt.wantText)
-			}
-			if tt.name == "long object is truncated" && len([]rune(s.Detail)) > detailTextMax+3 {
-				t.Fatalf("detail not truncated: %d", len(s.Detail))
-			}
 			if jobFairUsePaused(&s) != tt.wantPaused {
 				t.Fatalf("paused = %v, want %v", jobFairUsePaused(&s), tt.wantPaused)
 			}
-
+			if s.Status != "failed" || !s.IsTerminal || s.Error != tt.errText {
+				t.Fatalf("status fields damaged: %+v", s)
+			}
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				if strings.HasPrefix(r.URL.Path, "/status/v1/jobs/") {
 					w.Header().Set("Content-Type", "text/event-stream")
@@ -401,5 +400,26 @@ func TestUpstreamRetryableMatchesHelper(t *testing.T) {
 	}
 	if isRetryableCode(CodeUpstreamError, 404) {
 		t.Error("404 must stay terminal")
+	}
+}
+
+// jobs_status gives a detail-only failure the same generic text as resume and
+// sync, and the unrecognised-429 / 503 messages carry the literal status the
+// tool descriptions key on.
+func TestJobsStatusDetailOnlyAndStatusLiterals(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = w.Write([]byte(`{"status":"failed","is_terminal":true,"detail":{"error":"proxy internal-host.corp.example"}}`))
+	}))
+	defer srv.Close()
+	t.Setenv("POMA_API_BASE_URL", srv.URL)
+	_, out, err := GrillJobsStatus(context.Background(), nil, GrillJobsStatusInput{Token: "tok", JobIDs: []string{"j1"}})
+	if err != nil || out.Results[0].Error != "job failed" || out.Results[0].Code != CodeJobFailed {
+		t.Fatalf("jobs_status detail-only: %v %+v", err, out.Results)
+	}
+	if g, _ := interpretUnknownTooManyRequests(429, nil, "op"); !strings.Contains(g.Error, "HTTP 429") {
+		t.Errorf("429 message lacks literal: %s", g.Error)
+	}
+	if g, _ := ingestUnavailable(503, nil, "op"); !strings.Contains(g.Error, "HTTP 503") {
+		t.Errorf("503 message lacks literal: %s", g.Error)
 	}
 }

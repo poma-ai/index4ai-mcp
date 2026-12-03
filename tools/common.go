@@ -606,10 +606,12 @@ func publicReason(r string) string {
 	return "none given"
 }
 
+const fairUseMarker = "fair use: ingest paused"
+
 // jobFairUsePaused reports whether a job status says the job was stopped by the
 // fair-use ingest pause. The text may sit in `error` or in `detail`.
 func jobFairUsePaused(s *jobStatusFull) bool {
-	return strings.Contains(strings.ToLower(s.Error+" "+s.Detail), "fair use: ingest paused")
+	return s.detailFairUse || strings.Contains(strings.ToLower(s.Error), fairUseMarker)
 }
 
 const fairUseJobHint = " (ingest is paused by fair use, not a job-capacity problem: tell the user and submit a fresh ingest after the pause clears; polling again only re-reads this failed job)"

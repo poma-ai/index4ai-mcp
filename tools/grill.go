@@ -119,7 +119,7 @@ var grillIngestTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  "Ingest a file into index4.ai (context engine). Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id. Once done, doc_id equals job_id for index4ai_search, except when index4ai_jobs_status reports a `grill` object for the job, in which case grill.doc_id is the document to filter on (it differs from job_id on a dedup hit). The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees rather than retrying in a tight loop. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true and retry_after_seconds (HTTP 503), the outcome is unknown: check index4ai_docs_list first, then retry after retry_after_seconds; re-ingesting the same file is safe because it dedups." + attributesReuseGuidance + errorHandlingGuidance,
+	Description:  "Ingest a file into index4.ai (context engine). Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id. Once done, doc_id equals job_id for index4ai_search, except when index4ai_jobs_status reports a `grill` object for the job, in which case grill.doc_id is the document to filter on (it differs from job_id on a dedup hit). The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees rather than retrying in a tight loop. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown, so check index4ai_docs_list first, then retry after retry_after_seconds (re-ingesting the same file is safe because it dedups); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
 	InputSchema:  grillIngestInputSchema,
 	OutputSchema: grillIngestOutputSchema,
 }
@@ -131,7 +131,7 @@ var grillIngestSyncTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  "Ingest a file into index4.ai; waits until terminal state. Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id and status events. When the final status carries a `grill` object, ALWAYS use grill.doc_id as doc_filter rather than job_id: the two differ on a dedup hit. grill.deduplicated=true means the same file bytes were already indexed under the same conversion build, so nothing new was stored; grill.replaced_doc_ids lists documents evicted in favour of this job. The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true and retry_after_seconds (HTTP 503), the outcome is unknown: check index4ai_docs_list first, then retry after retry_after_seconds; re-ingesting the same file is safe because it dedups." + attributesReuseGuidance + errorHandlingGuidance,
+	Description:  "Ingest a file into index4.ai; waits until terminal state. Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id and status events. When the final status carries a `grill` object, ALWAYS use grill.doc_id as doc_filter rather than job_id: the two differ on a dedup hit. grill.deduplicated=true means the same file bytes were already indexed under the same conversion build, so nothing new was stored; grill.replaced_doc_ids lists documents evicted in favour of this job. The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown, so check index4ai_docs_list first, then retry after retry_after_seconds (re-ingesting the same file is safe because it dedups); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
 	InputSchema:  grillIngestInputSchema,
 	OutputSchema: grillIngestOutputSchema,
 }
@@ -449,7 +449,7 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 	var err error
 
 	// Route to searchInDoc when doc_filter is set, plain search otherwise. A
-	// fair-use throttle is retried (bounded, capped wait) before it is reported.
+	// fair-use throttle with a short hint is retried (bounded) before it is reported.
 	for attempt := 0; ; attempt++ {
 		if input.DocFilter != "" {
 			respBody, st, err = grillSearchInDoc(c, grillSearchInDocRequest{
@@ -469,11 +469,14 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 				ReturnPageImages: input.ReturnPageImages,
 			}, projectID)
 		}
-		if ge, ok := interpretFairUse(st, respBody, "index4.ai search"); err == nil && ok && attempt < searchThrottleRetries {
-			wait := searchThrottleMaxWait
-			if secs := ge.RetryAfterSeconds; secs > 0 && secs < int(searchThrottleMaxWait/time.Second) {
-				wait = time.Duration(secs) * time.Second
-			}
+		// Retry inline only when the server's hint fits the inline cap, and wait
+		// exactly that long: a retry inside the hinted window is wasted. A longer
+		// hint is returned to the caller at once with the full delay. interpretFairUse
+		// already turns an absent or non-positive hint into defaultRetryAfter, and
+		// seconds are compared before any Duration conversion (no overflow).
+		if ge, ok := interpretFairUse(st, respBody, "index4.ai search"); err == nil && ok && attempt < searchThrottleRetries &&
+			ge.RetryAfterSeconds <= int(searchThrottleMaxWait/time.Second) {
+			wait := time.Duration(ge.RetryAfterSeconds) * time.Second
 			slog.Info("index4ai search throttled, retrying", "attempt", attempt+1, "wait", wait)
 			if throttleSleep(ctx, wait) {
 				continue
@@ -1105,9 +1108,12 @@ func GrillJobsStatus(ctx context.Context, _ *mcp.CallToolRequest, input GrillJob
 			}
 			terminal := s.IsTerminal || isTerminalGrillStatus(s.Status)
 			res := GrillJobStatusResult{JobID: id, Status: s.Status, IsTerminal: terminal, Grill: s.Grill, GrillError: GrillError{Error: s.Error}}
+			if res.Status == "failed" && res.Error == "" {
+				res.Error = "job failed"
+			}
 			if jobFairUsePaused(s) {
 				// detail only detects the pause; its text is never echoed.
-				if res.Error == "" {
+				if res.Error == "" || res.Error == "job failed" {
 					res.Error = "fair use: ingest paused"
 				}
 				res.Error += fairUseJobHint
