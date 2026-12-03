@@ -2,7 +2,7 @@
 
 `index4ai-mcp` is a hosted [Model Context Protocol](https://modelcontextprotocol.io) server wrapping the index4.ai API (the retrieval product formerly called POMA Grill, now served on its own host and paths). It runs only as a streamable-HTTP server behind the gateway at `mcp.index4.ai` / `mcp-dev.index4.ai`. There is no stdio or local mode. Tools: `index4ai_ingest` (+ `_sync`, `_batch`, `_resume`), `index4ai_search`, `index4ai_jobs_status`, `index4ai_docs_list`, `index4ai_attributes`, `index4ai_projects`, `index4ai_explain`.
 
-Forked from `poma-ai/poma-grill-mcp` (Go variant). `plugins/index4ai/` is the agent plugin (skills + MCP declaration pointing at `mcp.index4.ai`), listed by `.claude-plugin/marketplace.json`; its skills document the tool surface, so update them when tools change. Go identifiers still say `Grill` (`GrillError`, `grillClient`, `grill*.go`); the service is called index4.ai, and every user-facing name, description and message says so. Identifiers that cannot carry a dot keep `index4ai`: tool names (`index4ai_search`), skill names (`index4ai-add-documents`), the plugin, marketplace and MCP server key, the repo and image, and the `/index4ai/v1` path. Log messages (`slog`) also still say `index4ai`.
+`plugins/index4ai/` is the agent plugin (skills + MCP declaration pointing at `mcp.index4.ai`), listed by `.claude-plugin/marketplace.json`; its skills document the tool surface, so update them when tools change. Go identifiers still say `Grill` (`GrillError`, `grillClient`, `grill*.go`); the service is called index4.ai, and every user-facing name, description and message says so. Identifiers that cannot carry a dot keep `index4ai`: tool names (`index4ai_search`), skill names (`index4ai-add-documents`), the plugin, marketplace and MCP server key, the repo and image, and the `/index4ai/v1` path. Log messages (`slog`) also still say `index4ai`.
 
 ## Commands
 
@@ -16,7 +16,7 @@ The `tools` tests also run under a no-live-API guard (`tools/no_live_api_test.go
 
 ## API surface
 
-The contract is `poma-services-go/docs/api/index4ai/v1/openapi.yaml` (generated from v3: `/grill/X` becomes `/X`, primeCut dropped). All calls go to `apiBaseURL()` = `https://api.index4.ai/v1` (`tools/common.go`; `/index4ai/v1` on a non-index4.ai host such as the test stubs, where `/v1` is the retired POMA API v1), wrappers in `tools/grill_client.go`:
+All calls go to `apiBaseURL()` = `https://api.index4.ai/v1` (`tools/common.go`; `/index4ai/v1` on a non-index4.ai host such as the test stubs, where `/v1` is the retired POMA API v1), wrappers in `tools/grill_client.go`:
 
 | Call | Path |
 |------|------|
@@ -39,8 +39,8 @@ Per-call `token` argument, else the `x-api-key` / `Authorization: Bearer` header
 
 ## Deploy
 
-Push to `main` builds `ghcr.io/poma-ai/index4ai-mcp:<short-sha>` and sets that tag on `base/apps/index4ai-mcp/dev` in `poma-ai/poma-deploy`. The manifest must name this image and run `/app/index4ai-mcp`; prod is promoted by hand. Env vars are listed in `README.md`.
+Pushes to `main` that change image inputs build `ghcr.io/poma-ai/index4ai-mcp:<short-sha>`. The container runs `/app/index4ai-mcp`. Env vars are listed in `README.md`.
 
 ## Domain
 
-User-facing links point to `https://console.index4.ai` (dev `console-dev.index4.ai`) through `consoleURL()`; never hardcode it. Company domain is `poma-ai.com`, never `poma.ai`; the console is never `app.poma-ai.com`.
+User-facing links point to `https://console.index4.ai` (dev `console-dev.index4.ai`) through `consoleURL()`; never hardcode it. Company domain is `poma-ai.com`.

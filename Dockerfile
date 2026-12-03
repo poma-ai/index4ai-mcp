@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.4
 FROM cgr.dev/chainguard/go:latest-dev AS builder
 
-LABEL org.opencontainers.image.authors="r@nice.pink"
+LABEL org.opencontainers.image.authors="support@poma-ai.com"
 LABEL org.opencontainers.image.source="https://github.com/poma-ai/index4ai-mcp"
 LABEL org.opencontainers.image.description="index4.ai MCP"
 
@@ -25,7 +25,7 @@ RUN --mount=type=cache,target=/root/.cache/go-build \
 
 FROM cgr.dev/chainguard/static:latest AS runner
 
-LABEL org.opencontainers.image.authors="r@nice.pink"
+LABEL org.opencontainers.image.authors="support@poma-ai.com"
 LABEL org.opencontainers.image.source="https://github.com/poma-ai/index4ai-mcp"
 LABEL org.opencontainers.image.description="index4.ai MCP"
 

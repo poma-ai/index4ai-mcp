@@ -16,10 +16,10 @@ import (
 	"github.com/google/jsonschema-go/jsonschema"
 )
 
-// Typed document attributes on ingest. The gateway (poma-services-go
-// internal/services/jobs/api.go) takes them on POST /grill/ingest (/ingest under apiBaseURL() here) as two
+// Typed document attributes on ingest. The gateway takes them on
+// POST /ingest under apiBaseURL() as two
 // headers — grill ingest is octet-stream only, so a header is the ONLY
-// carrier — and refuses a header over MaxAttributesHeaderLength (2048), a name
+// carrier — and refuses a header over 2048 characters, a name
 // outside ^[a-z0-9_]{1,64}$, or more than 64 names. The same rules are checked
 // here so the agent gets a precise invalid_input instead of a gateway 400, and
 // the input is never truncated to fit.
@@ -30,8 +30,8 @@ const (
 
 var attributeNameRe = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
-// grillTypeNameList is grill's TYPES (poma-grill attribute_schema.py), sorted
-// as grill lists them in its own "unknown type" error.
+// grillTypeNameList lists supported attribute types, sorted
+// as the API lists them in its "unknown type" error.
 var grillTypeNameList = []string{
 	"[]bool", "[]datetime", "[]encrypted_text", "[]float", "[]int", "[]string",
 	"bool", "datetime", "encrypted_text", "float", "int", "string",
@@ -86,7 +86,7 @@ func ingestAttributeSchemaSchema() *jsonschema.Schema {
 // ingest. Empty fields are not sent.
 //
 // There is deliberately no X-Labels field: our clients never send the legacy
-// header (D157). Legacy labels are translated into attributes.labels by
+// header. Legacy labels are translated into attributes.labels by
 // encodeIngestMeta instead.
 type ingestHeaders struct {
 	Attributes      string // X-Attributes
@@ -103,7 +103,7 @@ func (h ingestHeaders) apply(headers map[string]string) {
 }
 
 // labelsAttributeName is the typed attribute the legacy labels move into.
-// Grill declares it []encrypted_text on first use (D157), so no
+// Grill declares it []encrypted_text on first use, so no
 // X-Attribute-Schema entry is needed for it.
 const labelsAttributeName = "labels"
 
@@ -306,14 +306,13 @@ func encodeIngestAttributes(attrs map[string]json.RawMessage, schema map[string]
 	return attrHdr, schemaHdr, nil
 }
 
-// Grill's per-value rules (poma-grill attribute_schema.py: infer_type,
-// resolve_types, check_value_limits / _check_element), applied to the value
-// exactly as it goes on the wire. Mirrored here because the gateway passes
+// Attribute type and size rules, applied to the value exactly as it goes
+// on the wire. Mirrored here because the gateway passes
 // values through unchecked: without this a violating value gets a 201 and the
 // job then fails inside grill.
 const (
-	attributesMaxArrayElems = 64      // grill ATTR_MAX_ARRAY_ELEMS default (config.toml attr_max_array_elems)
-	attributesJSONSafeInt   = 1 << 53 // grill _JSON_SAFE_INT: |int| must be <= 2^53
+	attributesMaxArrayElems = 64      // maximum elements per attribute array
+	attributesJSONSafeInt   = 1 << 53 // |int| must be <= 2^53
 )
 
 // attributeKind is the kind grill infers for one scalar: "string", "bool",

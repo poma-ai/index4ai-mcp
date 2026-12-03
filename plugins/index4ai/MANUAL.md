@@ -31,7 +31,7 @@ For Claude Code it registers a one-plugin marketplace and installs from it, so t
 shows up in `claude plugin list` and `/plugin`. Remove it with
 `claude plugin marketplace remove index4ai`, which takes the installed plugin with it.
 
-**One caveat, measured rather than assumed:** the CLI's Claude Code translation copies
+**One caveat:** the CLI's Claude Code translation copies
 `skills/` but does not generate a `.mcp.json`, so a plugin that declares its MCP server
 only in the standard `mcp.json` installs with skills and no tools. This plugin ships its
 own `.mcp.json`, so the server does come across — that file is the reason. Same for

@@ -26,7 +26,7 @@ type jobStatusFull struct {
 }
 
 // jobGrillOutcome is the optional `grill` object the gateway attaches to a job
-// status (poma-services-go#133). Nil when the gateway did not send it — older
+// status. Nil when the gateway did not send it — older
 // gateways, non-grill jobs, or a job that has not reached the grill stage yet.
 //
 // Deduplicated: the same input bytes under the same conversion build were
@@ -225,7 +225,6 @@ func peekJobStatus(ctx context.Context, c *client.Client, jobID string) (*jobSta
 // isTerminalGrillStatus returns true for status values that indicate a job has
 // reached a terminal state. We check these explicitly because the Grill status
 // API does not always set is_terminal:true on terminal events (e.g. "grilled").
-// This mirrors the check in poma-cli's readSSEJobStatus for the PrimeCut pipeline.
 func isTerminalGrillStatus(status string) bool {
 	switch status {
 	case "grilled", "done", "failed", "deleted":

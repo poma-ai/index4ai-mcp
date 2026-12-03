@@ -134,7 +134,7 @@ func runHttpMcpServer(server *mcp.Server) {
 	mux.HandleFunc("/health", func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
 
 	// Always register the RFC 9728 protected-resource well-known endpoint.
-	// The authorization server is the api (poma-services-go); the MCP is a thin
+	// The authorization server is the api; the MCP is a thin
 	// protected resource pointing IDEs at the api to authorize.
 	oauth.Register(mux, *httpAddr)
 

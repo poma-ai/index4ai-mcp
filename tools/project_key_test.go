@@ -9,13 +9,10 @@ import (
 	"testing"
 )
 
-// A project API key (poma_proj_…) selects its project by itself. Found during
-// the 2026-09-09 production e2e test: with the recommended project-key setup,
-// index4ai_docs_list reported "default grill workspace — no specific project is
-// selected" for documents that live in the named project `immoscout`, because
-// /projects (403 for project keys) yielded no listing to name it. The source
-// must say the key chose the project, and the hint must never claim the
-// default workspace for a proj_ namespace.
+// A project API key (poma_proj_…) selects its project by itself. Since
+// /projects returns 403 for project keys, use /projects/info to name it.
+// The source must say the key chose the project, and the hint must never
+// claim the default workspace for a proj_ namespace.
 
 func TestProjectIDSourceProjectKey(t *testing.T) {
 	id, src := projectIDSource("poma_proj_gr_abc", "")

@@ -117,7 +117,7 @@ func HandleIngestUpload(w http.ResponseWriter, r *http.Request) {
 	// refused without buffering the upload: a legacy X-Labels header is
 	// translated into attributes.labels and merged with any X-Attributes /
 	// X-Attribute-Schema the caller sent; only X-Attributes goes upstream,
-	// never X-Labels (D157).
+	// never X-Labels.
 	meta, merr := uploadIngestMeta(r)
 	if merr != nil {
 		writeIngestUploadError(w, http.StatusBadRequest, GrillError{Error: merr.Error(), Code: CodeInvalidInput})

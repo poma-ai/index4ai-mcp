@@ -1,6 +1,6 @@
 // Package oauth implements the OAuth 2.0 protected-resource side of index4ai-mcp.
 //
-// The authorization server now lives in poma-services-go. This package is
+// The API provides the authorization server. This package is
 // responsible for:
 //  1. Advertising the protected-resource metadata (RFC 9728) so the MCP SDK can
 //     discover which authorization server to use.
@@ -64,7 +64,7 @@ func Register(mux *http.ServeMux, addr string) {
 	)
 }
 
-// oauthClaims is the JWT payload expected from the api's GenerateOAuthAccessToken.
+// oauthClaims is the JWT payload expected from the authorization server.
 type oauthClaims struct {
 	jwt.RegisteredClaims
 	AccountID string `json:"account_id"`
@@ -177,9 +177,9 @@ func isJWTStructure(s string) bool {
 
 // audContains reports whether aud contains target, comparing trailing-slash-
 // insensitively. MCP clients disagree on whether the resource indicator carries
-// a trailing slash (Claude Code and langdock omit it; Claude Desktop appends
-// one), so the api mints tokens whose aud may or may not end in "/". Normalizing
-// both sides accepts every client without weakening the host/path check.
+// a trailing slash, so the api mints tokens whose aud may or may not end
+// in "/". Normalizing both sides accepts every client without weakening
+// the host/path check.
 func audContains(aud jwt.ClaimStrings, target string) bool {
 	target = strings.TrimRight(target, "/")
 	for _, a := range aud {

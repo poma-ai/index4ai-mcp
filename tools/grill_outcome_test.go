@@ -20,7 +20,7 @@ func TestRegisterToolsDoesNotPanic(t *testing.T) {
 	Register(mcp.NewServer(&mcp.Implementation{Name: "test", Version: "0"}, nil))
 }
 
-// The gateway's optional `grill` object (poma-services-go#133) is how a
+// The gateway's optional `grill` object is how a
 // customer learns that a re-ingest was a dedup hit — the job succeeds while
 // grill keeps the existing document. Absent from older gateways, so the parse
 // must tolerate both shapes and never invent the object.

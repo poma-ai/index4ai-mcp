@@ -16,7 +16,7 @@ func Register(server *mcp.Server) {
 	mcp.AddTool(server, grillDocsListTool, GrillDocsList)
 	mcp.AddTool(server, grillAttributesTool, GrillAttributes)
 	mcp.AddTool(server, grillProjectsTool, GrillProjects)
-	// TODO: enable once poma-cli implements the underlying client methods
+	// TODO: enable once the client library implements the underlying methods
 	// mcp.AddTool(server, grillDocsDeleteTool, GrillDocsDelete)
 }
 

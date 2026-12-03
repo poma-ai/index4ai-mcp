@@ -424,7 +424,7 @@ func TestJobsStatusDetailOnlyAndStatusLiterals(t *testing.T) {
 	}
 }
 
-// P3 follow-ups: no raw upstream body in any generic or too_many_jobs message,
+// No raw upstream body in any generic or too_many_jobs message,
 // legacy 402 shapes still read as a credit shortfall, and an orga_access_unavailable
 // 503 says nothing was ingested.
 func TestNoRawBodyInGenericMessages(t *testing.T) {

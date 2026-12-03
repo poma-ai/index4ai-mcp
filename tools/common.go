@@ -190,9 +190,7 @@ func grillClient(token string) *client.Client {
 }
 
 // projectKeyPrefix is the wire prefix of project-bound API keys
-// (poma_proj_gr_… for grill, poma_proj_pc_… for PrimeCut). Account keys are
-// poma_acc_…; login JWTs have no prefix. Mirrors the gateway's
-// auth/mechanism constants.
+// (e.g. poma_proj_gr_…). Account keys are poma_acc_…; login JWTs have no prefix.
 const projectKeyPrefix = "poma_proj_"
 
 // sourceProjectKey is the scope.source value when the project is selected by
@@ -367,9 +365,9 @@ func interpretAuthError(ctx context.Context, inputToken string, statusCode int, 
 // also sets a Retry-After header, but the JSON body's retry_after_seconds
 // carries the same hint and is what we can read here without header access.
 //
-// The message is written FOR the calling agent (e.g. langdock firing a
-// pipeline): it states that the ingest did NOT happen, that this is transient
-// (retry the same ingest after the delay), and that it must stop sending new
+// The message instructs the calling agent: the ingest did NOT happen,
+// the refusal is transient (retry the same ingest after the delay),
+// and it must stop sending new
 // ingests until capacity frees. This tool result is the only backpressure
 // channel an LLM client sees, so it has to be an imperative instruction, not a
 // terse error.

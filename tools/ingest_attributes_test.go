@@ -191,7 +191,7 @@ func TestGrillIngestSendsAttributeHeaders(t *testing.T) {
 		t.Fatalf("requests = %d, want 1", len(reqs))
 	}
 	h := reqs[0]
-	// Legacy labels keep working, but as attributes.labels (D157).
+	// Legacy labels keep working, but as attributes.labels.
 	if got := h.Get("X-Attributes"); got != `{"labels":["team:eng"],"notes":"private","region":"emea","year":2024}` {
 		t.Errorf("X-Attributes = %q", got)
 	}

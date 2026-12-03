@@ -90,9 +90,8 @@ func TestProjectsCacheExpiry(t *testing.T) {
 	}
 }
 
-// realProjectsFixture mirrors an actual GET /projects response (fields the
-// scope resolver depends on: id/project_id, account_id, orga_id, product,
-// is_default). Names shortened but structurally faithful.
+// realProjectsFixture covers GET /projects fields the scope resolver depends
+// on: id/project_id, account_id, orga_id, product, and is_default.
 var realProjectsFixture = []grillProject{
 	{ID: "4f71d1d3", ProjectID: "4f71d1d3", AccountID: "14d12545", Name: "Default Project", Product: "primecut", IsDefault: true},
 	{ID: "0d6d50d7", ProjectID: "0d6d50d7", AccountID: "14d12545", Name: "Default Workspace", Product: "grill", IsDefault: true},
