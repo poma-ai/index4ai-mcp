@@ -219,7 +219,7 @@ func HandleIngestUpload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if st != http.StatusCreated {
-		writeIngestUploadError(w, st, GrillError{Error: fmt.Sprintf("index4.ai ingest: %s", string(body)), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)})
+		writeIngestUploadError(w, st, GrillError{Error: upstreamHTTPMessage("index4.ai ingest", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)})
 		return
 	}
 

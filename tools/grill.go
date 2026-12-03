@@ -254,7 +254,7 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 		return "", errOut(CodeInvalidInput, "%s", conflict)
 	}
 	if st != http.StatusCreated {
-		return "", GrillError{Error: fmt.Sprintf("index4.ai ingest: HTTP %d: %s", st, string(body)), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}
+		return "", GrillError{Error: upstreamHTTPMessage("index4.ai ingest", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}
 	}
 	j, err := client.ParseJob(body)
 	if err != nil || j.JobID == "" {
@@ -501,7 +501,7 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 		return errResult(), GrillSearchOutput{GrillError: errOut(CodeInvalidInput, "%s", conflict)}, nil
 	}
 	if st != http.StatusOK {
-		return errResult(), GrillSearchOutput{GrillError: GrillError{Error: fmt.Sprintf("index4.ai search: HTTP %d: %s", st, string(respBody)), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}}, nil
+		return errResult(), GrillSearchOutput{GrillError: GrillError{Error: upstreamHTTPMessage("index4.ai search", st, respBody), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}}, nil
 	}
 
 	var result struct {
@@ -909,7 +909,7 @@ func GrillDocsList(ctx context.Context, _ *mcp.CallToolRequest, input GrillDocsL
 			return p, &ge, true
 		}
 		if st != http.StatusOK {
-			ge := GrillError{Error: fmt.Sprintf("index4.ai docs list: HTTP %d: %s", st, string(body)), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}
+			ge := GrillError{Error: upstreamHTTPMessage("index4.ai docs list", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}
 			return p, &ge, false
 		}
 		if err := json.Unmarshal(body, &p); err != nil {
@@ -1258,7 +1258,7 @@ func GrillProjects(ctx context.Context, _ *mcp.CallToolRequest, input GrillProje
 		return errResult(), GrillProjectsOutput{GrillError: errOut(authCode, "%s", authErr)}, nil
 	}
 	if st != http.StatusOK {
-		return errResult(), GrillProjectsOutput{GrillError: GrillError{Error: fmt.Sprintf("index4.ai projects: HTTP %d: %s", st, string(body)), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}}, nil
+		return errResult(), GrillProjectsOutput{GrillError: GrillError{Error: upstreamHTTPMessage("index4.ai projects", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}}, nil
 	}
 
 	var projects []grillProject
