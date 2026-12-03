@@ -472,13 +472,10 @@ func interpretPaymentRequired(src string, body []byte, operation string) (msg, c
 			operation, who, consoleURL(),
 		), CodeOrgaSubscriptionRequired
 	}
-	reason := e.Reason
-	if reason == "" {
-		reason = "none given"
-	}
+	reason := publicReason(e.Reason)
 	return fmt.Sprintf(
-		"%s: payment required (HTTP 402, reason: %s). The request was refused for billing reasons. Check usage and plan at %s. Server: %s",
-		operation, reason, consoleURL(), echoBody(body),
+		"%s: payment required (HTTP 402, reason: %s). The request was refused for billing reasons. Check usage and plan at %s.",
+		operation, reason, consoleURL(),
 	), CodePaymentRequired
 }
 
@@ -521,16 +518,16 @@ func interpretFairUse(statusCode int, body []byte, operation string) (GrillError
 				"%s: ingest paused by fair use (HTTP 429, fair_use_ingest_stopped). The document was NOT ingested. "+
 					"This is not a job-capacity problem: polling index4ai_jobs_status does not help. "+
 					"Ingest resumes when the account's fair-use level recovers, at the latest when the plan's period refills. "+
-					"Tell the user, do not retry in a loop, and retry the same ingest no sooner than ~%ds. Searching still works. Server: %s",
-				operation, retry, echoBody(body)),
+					"Tell the user, do not retry in a loop, and retry the same ingest no sooner than ~%ds. Searching still works.",
+				operation, retry),
 			Code: CodeFairUseIngestStopped, Retryable: isRetryableCode(CodeFairUseIngestStopped, 0), RetryAfterSeconds: retry,
 		}, true
 	case "fair_use_search_throttled":
 		return GrillError{
 			Error: fmt.Sprintf(
 				"%s: search throttled by fair use (HTTP 429, fair_use_search_throttled). The search did NOT fail permanently: "+
-					"the account exceeded the search pace of its fair-use level. Tell the user it was throttled, wait ~%ds, then retry the same search. Server: %s",
-				operation, retry, echoBody(body)),
+					"the account exceeded the search pace of its fair-use level. Tell the user it was throttled, wait ~%ds, then retry the same search.",
+				operation, retry),
 			Code: CodeFairUseSearchThrottled, Retryable: isRetryableCode(CodeFairUseSearchThrottled, 0), RetryAfterSeconds: retry,
 		}, true
 	}
@@ -548,13 +545,10 @@ func interpretUnknownTooManyRequests(statusCode int, body []byte, operation stri
 	if retry <= 0 {
 		retry = defaultRetryAfter
 	}
-	reason := e.Reason
-	if reason == "" {
-		reason = "none given"
-	}
+	reason := publicReason(e.Reason)
 	return GrillError{
-		Error: fmt.Sprintf("%s: too many requests (HTTP 429, reason: %s). Wait ~%ds, then retry. Server: %s",
-			operation, reason, retry, echoBody(body)),
+		Error: fmt.Sprintf("%s: too many requests (HTTP 429, reason: %s). Wait ~%ds, then retry.",
+			operation, reason, retry),
 		Code: CodeUpstreamError, Retryable: true, RetryAfterSeconds: retry,
 	}, true
 }
@@ -575,8 +569,8 @@ func ingestUnavailable(statusCode int, body []byte, operation string) (GrillErro
 	}
 	return GrillError{
 		Error: fmt.Sprintf("%s: temporarily unavailable (HTTP 503). The request was not accepted or its outcome is unknown. This is transient: "+
-			"check index4ai_docs_list or index4ai_jobs_status before re-submitting, then retry after ~%ds. Re-ingesting the same file is safe: identical content is deduplicated. Server: %s",
-			operation, retry, echoBody(body)),
+			"check index4ai_docs_list before re-submitting (a refused ingest has no job_id), then retry after ~%ds. Re-ingesting the same file is safe: identical content is deduplicated.",
+			operation, retry),
 		Code: CodeUpstreamError, Retryable: true, RetryAfterSeconds: retry,
 	}, true
 }
@@ -598,27 +592,15 @@ func classifyIngestRefusal(status int, body []byte, operation string) (GrillErro
 	return ingestUnavailable(status, body, operation)
 }
 
-// echoBodyMax bounds how much of an upstream body the new refusal messages echo.
-const echoBodyMax = 300
+var reasonRe = regexp.MustCompile(`^[a-z0-9_]{1,64}$`)
 
-// echoBody returns the parsed `error` field when the body carries one, else the
-// start of the body, with control characters stripped and at most echoBodyMax
-// characters, so a proxy's HTML page or backend names are not relayed whole.
-func echoBody(body []byte) string {
-	text := parseRefusal(body).Error
-	if text == "" {
-		text = string(body)
-	}
-	text = strings.Map(func(r rune) rune {
-		if r < 0x20 || r == 0x7f {
-			return -1
-		}
+// publicReason returns the reason only when it is a plain identifier, else
+// "none given", so no upstream text reaches the message.
+func publicReason(r string) string {
+	if reasonRe.MatchString(r) {
 		return r
-	}, strings.TrimSpace(text))
-	if r := []rune(text); len(r) > echoBodyMax {
-		text = string(r[:echoBodyMax]) + "..."
 	}
-	return text
+	return "none given"
 }
 
 // jobFairUsePaused reports whether a job status says the job was stopped by the

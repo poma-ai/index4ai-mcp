@@ -2,6 +2,7 @@ package tools
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -16,11 +17,13 @@ import (
 
 // jobStatusFull is the full SSE event payload from the status server, including fields the client library does not expose.
 type jobStatusFull struct {
-	IsTerminal bool             `json:"is_terminal"`
-	Status     string           `json:"status"`
-	Error      string           `json:"error,omitempty"`
-	Detail     string           `json:"detail,omitempty"`
-	Grill      *jobGrillOutcome `json:"grill,omitempty"`
+	IsTerminal bool   `json:"is_terminal"`
+	Status     string `json:"status"`
+	Error      string `json:"error,omitempty"`
+	// Detail is the text derived from the status `detail` value, which the API
+	// defines as an object (a string is tolerated). Never decoded directly: see UnmarshalJSON.
+	Detail string           `json:"-"`
+	Grill  *jobGrillOutcome `json:"grill,omitempty"`
 }
 
 // jobGrillOutcome is the optional `grill` object the gateway attaches to a job
@@ -51,14 +54,49 @@ func (s *jobStatusFull) UnmarshalJSON(b []byte) error {
 	type alias jobStatusFull
 	var raw struct {
 		alias
-		Grill json.RawMessage `json:"grill"`
+		Grill  json.RawMessage `json:"grill"`
+		Detail json.RawMessage `json:"detail"`
 	}
 	if err := json.Unmarshal(b, &raw); err != nil {
 		return err
 	}
 	*s = jobStatusFull(raw.alias)
 	s.Grill = parseGrillOutcome(raw.Grill)
+	s.Detail = detailText(raw.Detail)
 	return nil
+}
+
+const detailTextMax = 200
+
+// detailText derives one text from a status `detail` of any JSON shape: the
+// string itself, else an object's string field `error` or `message`, else the
+// compact JSON truncated. null and an absent value give "".
+func detailText(raw json.RawMessage) string {
+	if len(raw) == 0 || string(raw) == "null" {
+		return ""
+	}
+	var str string
+	if json.Unmarshal(raw, &str) == nil {
+		return str
+	}
+	var obj map[string]json.RawMessage
+	if json.Unmarshal(raw, &obj) == nil {
+		for _, k := range []string{"error", "message"} {
+			var v string
+			if json.Unmarshal(obj[k], &v) == nil && v != "" {
+				return v
+			}
+		}
+	}
+	var buf bytes.Buffer
+	text := string(raw)
+	if json.Compact(&buf, raw) == nil {
+		text = buf.String()
+	}
+	if r := []rune(text); len(r) > detailTextMax {
+		text = string(r[:detailTextMax]) + "..."
+	}
+	return text
 }
 
 // parseGrillOutcome decodes the gateway's `grill` value field by field,

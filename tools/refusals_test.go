@@ -221,65 +221,129 @@ func TestRefusalMessageContent(t *testing.T) {
 	}
 }
 
-func TestEchoBody(t *testing.T) {
-	long := strings.Repeat("x", 500)
-	tests := []struct {
-		name, body, want string
-		maxLen           int
-	}{
-		{"prefers the parsed error field", `{"error":"nope","backend":"secret-svc"}`, "nope", 0},
-		{"strips control characters", "a\x00b\x1b[31mc\nd", "ab[31mcd", 0},
-		{"caps a long body", long, "", 303},
+// The new refusal branches never echo upstream text: fixed wording, the HTTP
+// status, a reason only when it is a plain identifier, and the retry delay.
+func TestRefusalMessagesDoNotEchoUpstream(t *testing.T) {
+	const leak = "internal-host.corp.example"
+	bodies := []string{
+		`<html>` + leak + `</html>`,
+		`{"reason":"` + leak + `","error":"` + leak + `"}`,
+		`{"reason":"brand_new","error":"` + leak + `"}`,
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			got := echoBody([]byte(tt.body))
-			if tt.want != "" && got != tt.want {
-				t.Fatalf("got %q, want %q", got, tt.want)
+	for _, b := range bodies {
+		for name, status := range map[string]int{"402": 402, "429": 429, "503": 503} {
+			var msg string
+			switch status {
+			case 402:
+				msg, _ = interpretAuthError(context.Background(), "tok", 402, []byte(b), "op")
+			case 429:
+				g, _ := interpretUnknownTooManyRequests(429, []byte(b), "op")
+				msg = g.Error
+			case 503:
+				g, _ := ingestUnavailable(503, []byte(b), "op")
+				msg = g.Error
 			}
-			if tt.maxLen != 0 && len([]rune(got)) != tt.maxLen {
-				t.Fatalf("len = %d, want %d", len([]rune(got)), tt.maxLen)
+			if strings.Contains(msg, leak) {
+				t.Errorf("%s message echoes upstream text: %s", name, msg)
 			}
-		})
+		}
 	}
-	g, _ := interpretUnknownTooManyRequests(429, []byte(`<html>`+long+`</html>`), "op")
-	if strings.Count(g.Error, "x") > echoBodyMax {
-		t.Errorf("generic message echoes more than %d chars", echoBodyMax)
+	for _, r := range []string{"fair_use_search_throttled", "fair_use_ingest_stopped"} {
+		g, _ := interpretFairUse(429, []byte(`{"reason":"`+r+`","error":"`+leak+`"}`), "op")
+		if strings.Contains(g.Error, leak) {
+			t.Errorf("%s message echoes upstream text: %s", r, g.Error)
+		}
+	}
+	for in, want := range map[string]string{"brand_new": "brand_new", "Bad Reason!": "none given", "": "none given", strings.Repeat("a", 65): "none given"} {
+		if got := publicReason(in); got != want {
+			t.Errorf("publicReason(%q) = %q, want %q", in, got, want)
+		}
 	}
 }
 
-// A job stopped by the fair-use pause gets the same hint on every path that
-// reports a failed job, whether the text is in `error` or in `detail`.
-func TestJobFairUsePausedHint(t *testing.T) {
-	for _, tt := range []struct{ name, json string }{
-		{"in error", `{"status":"failed","is_terminal":true,"error":"fair use: ingest paused"}`},
-		{"in detail", `{"status":"failed","is_terminal":true,"code":429,"detail":"fair use: ingest paused"}`},
-	} {
+func TestIngestUnavailableDoesNotNameJobsStatus(t *testing.T) {
+	g, _ := ingestUnavailable(503, nil, "op")
+	if strings.Contains(g.Error, "index4ai_jobs_status") || !strings.Contains(g.Error, "index4ai_docs_list") {
+		t.Fatalf("503 advice: %s", g.Error)
+	}
+}
+
+// The status `detail` is an object in the API spec. Whatever its shape, it must
+// never invalidate the status event, and the fair-use pause must be recognised
+// in error or in the derived detail text, on every path that reports a job.
+func TestStatusDetailShapes(t *testing.T) {
+	tests := []struct {
+		name, detail string
+		wantText     string
+		wantPaused   bool
+	}{
+		{"string", `"fair use: ingest paused"`, "fair use: ingest paused", true},
+		{"object error", `{"error":"Fair Use: Ingest Paused"}`, "Fair Use: Ingest Paused", true},
+		{"object message", `{"message":"invalid input"}`, "invalid input", false},
+		{"object other fields", `{"x":1}`, `{"x":1}`, false},
+		{"array", `["a","b"]`, `["a","b"]`, false},
+		{"null", `null`, "", false},
+		{"number", `42`, "42", false},
+		{"long object is truncated", `{"x":"` + strings.Repeat("y", 400) + `"}`, "", false},
+	}
+	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			ev := `{"status":"failed","is_terminal":true,"error":"boom","detail":` + tt.detail + `}`
+			var s jobStatusFull
+			if err := json.Unmarshal([]byte(ev), &s); err != nil {
+				t.Fatalf("detail shape invalidated the status: %v", err)
+			}
+			if s.Status != "failed" || !s.IsTerminal || s.Error != "boom" {
+				t.Fatalf("status fields damaged: %+v", s)
+			}
+			if tt.wantText != "" && s.Detail != tt.wantText {
+				t.Fatalf("Detail = %q, want %q", s.Detail, tt.wantText)
+			}
+			if tt.name == "long object is truncated" && len([]rune(s.Detail)) > detailTextMax+3 {
+				t.Fatalf("detail not truncated: %d", len(s.Detail))
+			}
+			if jobFairUsePaused(&s) != tt.wantPaused {
+				t.Fatalf("paused = %v, want %v", jobFairUsePaused(&s), tt.wantPaused)
+			}
+
 			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				_, _ = w.Write([]byte(tt.json))
+				if strings.HasPrefix(r.URL.Path, "/status/v1/jobs/") {
+					w.Header().Set("Content-Type", "text/event-stream")
+					_, _ = w.Write([]byte("event: job_status\ndata: " + ev + "\n\n"))
+					return
+				}
+				if strings.HasPrefix(r.URL.Path, "/index4ai/v1/ingest") {
+					w.WriteHeader(201)
+					_, _ = w.Write([]byte(`{"job_id":"j1"}`))
+					return
+				}
+				_, _ = w.Write([]byte(ev))
 			}))
 			defer srv.Close()
 			t.Setenv("POMA_API_BASE_URL", srv.URL)
-			_, out, err := GrillJobsStatus(context.Background(), nil, GrillJobsStatusInput{Token: "tok", JobIDs: []string{"j1"}})
-			if err != nil {
-				t.Fatal(err)
+
+			hint := func(e string) bool { return strings.Contains(e, "fresh ingest") }
+			_, st, err := GrillJobsStatus(context.Background(), nil, GrillJobsStatusInput{Token: "tok", JobIDs: []string{"j1"}})
+			if err != nil || len(st.Results) != 1 || st.Results[0].Code != CodeJobFailed || st.Results[0].Status != "failed" {
+				t.Fatalf("jobs_status: %v %+v", err, st)
 			}
-			if e := out.Results[0].Error; !strings.Contains(e, "fair use: ingest paused") || !strings.Contains(e, "fresh ingest") {
-				t.Fatalf("jobs_status error lacks the hint: %q", e)
+			if hint(st.Results[0].Error) != tt.wantPaused {
+				t.Fatalf("jobs_status hint = %v, want %v: %q", hint(st.Results[0].Error), tt.wantPaused, st.Results[0].Error)
 			}
-			var s jobStatusFull
-			if err := json.Unmarshal([]byte(tt.json), &s); err != nil {
-				t.Fatal(err)
+			_, rs, err := GrillIngestResume(context.Background(), nil, GrillIngestResumeInput{JobID: "j1", Token: "tok"})
+			if err != nil || rs.Code != CodeJobFailed || len(rs.Events) != 1 {
+				t.Fatalf("resume dropped or misclassified the terminal event: %v %+v", err, rs)
 			}
-			if m := jobFailureMessage(&s); !strings.Contains(m, "fresh ingest") {
-				t.Fatalf("sync/resume message lacks the hint: %q", m)
+			if hint(rs.Error) != tt.wantPaused {
+				t.Fatalf("resume hint = %v, want %v: %q", hint(rs.Error), tt.wantPaused, rs.Error)
+			}
+			_, sy, err := GrillIngestSync(context.Background(), nil, GrillIngestInput{Token: "tok", URL: "https://example.com/a.pdf"})
+			if err != nil || sy.Code != CodeJobFailed || len(sy.Events) != 1 {
+				t.Fatalf("sync dropped or misclassified the terminal event: %v %+v", err, sy)
+			}
+			if hint(sy.Error) != tt.wantPaused {
+				t.Fatalf("sync hint = %v, want %v: %q", hint(sy.Error), tt.wantPaused, sy.Error)
 			}
 		})
-	}
-	var plain jobStatusFull
-	_ = json.Unmarshal([]byte(`{"status":"failed","error":"corrupt file"}`), &plain)
-	if strings.Contains(jobFailureMessage(&plain), "fair use") {
-		t.Error("an unrelated failure must not get the hint")
 	}
 }

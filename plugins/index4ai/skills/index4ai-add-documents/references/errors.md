@@ -24,7 +24,7 @@ Retry the identical call after `retry_after_seconds` (default to ~30s if absent)
 | `fair_use_search_throttled` | Search pace of the account's fair-use level exceeded. The tool already retried; this is a throttle, not a failure. | Tell the user it was throttled, wait `retry_after_seconds`, retry the same search. |
 | `transport_error` | Network failure reaching the API. | Retry with backoff. |
 | `stream_error` | The status (SSE) stream dropped mid-job. | The job may still be running — prefer `index4ai_ingest_resume` with the known `job_id` over re-uploading. |
-| `upstream_error` | 5xx from the index4.ai API (an ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check `index4ai_docs_list` first: re-ingesting the same file is safe, it dedups). | Retry with backoff. A 4xx `upstream_error` is terminal. |
+| `upstream_error` | An unexpected answer from the index4.ai API: 5xx, or a 429 with an unrecognised reason. An ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check `index4ai_docs_list` first (re-ingesting the same file is safe, it dedups). | `retryable` is authoritative: retry with backoff only when it is true (5xx, unrecognised 429, 503). Any other 4xx `upstream_error` is terminal. |
 
 ## Terminal
 
