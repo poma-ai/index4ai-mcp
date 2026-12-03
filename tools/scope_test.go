@@ -90,14 +90,14 @@ func TestProjectsCacheExpiry(t *testing.T) {
 	}
 }
 
-// realProjectsFixture covers GET /projects fields the scope resolver depends
+// exampleProjectsFixture covers GET /projects fields the scope resolver depends
 // on: id/project_id, account_id, orga_id, product, and is_default.
-var realProjectsFixture = []grillProject{
-	{ID: "4f71d1d3", ProjectID: "4f71d1d3", AccountID: "14d12545", Name: "Default Project", Product: "primecut", IsDefault: true},
-	{ID: "0d6d50d7", ProjectID: "0d6d50d7", AccountID: "14d12545", Name: "Default Workspace", Product: "grill", IsDefault: true},
-	{ID: "6f7e50e2", ProjectID: "6f7e50e2", AccountID: "0481da95", OrgaID: "4adc2778", Name: "Discovery", Product: "grill", IsDefault: false},
-	{ID: "941fc013", ProjectID: "941fc013", AccountID: "14d12545", Name: "pc-proj", Product: "primecut", Protected: true, IsDefault: false},
-	{ID: "352dcf98", ProjectID: "352dcf98", AccountID: "14d12545", OrgaID: "4adc2778", Name: "docu", Product: "grill", IsDefault: false},
+var exampleProjectsFixture = []grillProject{
+	{ID: "c1c1c1c1", ProjectID: "c1c1c1c1", AccountID: "a1a1a1a1", Name: "Default Project", Product: "primecut", IsDefault: true},
+	{ID: "c2c2c2c2", ProjectID: "c2c2c2c2", AccountID: "a1a1a1a1", Name: "Default Workspace", Product: "grill", IsDefault: true},
+	{ID: "c3c3c3c3", ProjectID: "c3c3c3c3", AccountID: "a2a2a2a2", OrgaID: "b1b1b1b1", Name: "example-search", Product: "grill", IsDefault: false},
+	{ID: "c4c4c4c4", ProjectID: "c4c4c4c4", AccountID: "a1a1a1a1", Name: "demo-protected", Product: "primecut", Protected: true, IsDefault: false},
+	{ID: "c5c5c5c5", ProjectID: "c5c5c5c5", AccountID: "a1a1a1a1", OrgaID: "b1b1b1b1", Name: "demo-docs", Product: "grill", IsDefault: false},
 }
 
 func TestScopeFromProjects(t *testing.T) {
@@ -113,21 +113,21 @@ func TestScopeFromProjects(t *testing.T) {
 		{
 			// index4ai_docs_list default case: authoritative account_ namespace.
 			name:          "docs list account default namespace",
-			namespace:     "account_14d12545",
+			namespace:     "account_a1a1a1a1",
 			source:        "account default (no project_id set)",
 			wantName:      "Default Workspace",
 			wantIsDefault: true,
-			wantNamespace: "account_14d12545",
+			wantNamespace: "account_a1a1a1a1",
 		},
 		{
 			// index4ai_docs_list scoped to a named project: namespace is
 			// "proj_<project_id>" on the wire.
 			name:          "docs list named project namespace",
-			namespace:     "proj_352dcf98",
+			namespace:     "proj_c5c5c5c5",
 			source:        "project_id argument",
-			wantName:      "docu",
+			wantName:      "demo-docs",
 			wantIsDefault: false,
-			wantNamespace: "proj_352dcf98",
+			wantNamespace: "proj_c5c5c5c5",
 		},
 		{
 			// search/ingest with no project_id: resolve the own-account default.
@@ -135,16 +135,16 @@ func TestScopeFromProjects(t *testing.T) {
 			source:        "account default (no project_id set)",
 			wantName:      "Default Workspace",
 			wantIsDefault: true,
-			wantNamespace: "account_14d12545",
+			wantNamespace: "account_a1a1a1a1",
 		},
 		{
 			// search/ingest scoped by explicit project_id (no namespace returned).
 			name:          "explicit project id",
-			projectID:     "6f7e50e2",
+			projectID:     "c3c3c3c3",
 			source:        "project_id argument",
-			wantName:      "Discovery",
+			wantName:      "example-search",
 			wantIsDefault: false,
-			wantNamespace: "proj_6f7e50e2",
+			wantNamespace: "proj_c3c3c3c3",
 		},
 		{
 			// Unknown namespace (e.g. project not visible): degrade gracefully.
@@ -159,7 +159,7 @@ func TestScopeFromProjects(t *testing.T) {
 
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := scopeFromProjects(realProjectsFixture, tt.projectID, tt.namespace, tt.source)
+			got := scopeFromProjects(exampleProjectsFixture, tt.projectID, tt.namespace, tt.source)
 			if got == nil {
 				t.Fatal("scopeFromProjects returned nil")
 			}
@@ -185,11 +185,11 @@ func TestScopeFromProjects(t *testing.T) {
 // nil projects (e.g. /projects call failed) must not panic and must preserve
 // the raw identifiers so the primary operation is unaffected.
 func TestScopeFromProjectsNilDegrades(t *testing.T) {
-	got := scopeFromProjects(nil, "", "account_14d12545", "account default (no project_id set)")
+	got := scopeFromProjects(nil, "", "account_a1a1a1a1", "account default (no project_id set)")
 	if got == nil {
 		t.Fatal("nil return")
 	}
-	if got.Namespace != "account_14d12545" {
+	if got.Namespace != "account_a1a1a1a1" {
 		t.Errorf("Namespace = %q, want raw namespace preserved", got.Namespace)
 	}
 	if got.ProjectName != "" {
@@ -206,8 +206,8 @@ func TestScopeFromProjectsNilDegrades(t *testing.T) {
 // account default. The orga default is listed first on purpose: first-match
 // lookups must not pick it.
 var orgaDefaultFixture = []grillProject{
-	{ID: "0a0a0a0a", ProjectID: "0a0a0a0a", AccountID: "14d12545", OrgaID: "4adc2778", Name: "Default Index", Product: "grill", IsDefault: true},
-	{ID: "0d6d50d7", ProjectID: "0d6d50d7", AccountID: "14d12545", Name: "Default Workspace", Product: "grill", IsDefault: true},
+	{ID: "0a0a0a0a", ProjectID: "0a0a0a0a", AccountID: "a1a1a1a1", OrgaID: "b1b1b1b1", Name: "Default Index", Product: "grill", IsDefault: true},
+	{ID: "c2c2c2c2", ProjectID: "c2c2c2c2", AccountID: "a1a1a1a1", Name: "Default Workspace", Product: "grill", IsDefault: true},
 }
 
 func TestScopeFromProjectsOrgaDefault(t *testing.T) {
@@ -230,28 +230,28 @@ func TestScopeFromProjectsOrgaDefault(t *testing.T) {
 			projects:      orgaDefaultFixture,
 			source:        acctSrc,
 			wantName:      "Default Workspace",
-			wantProjectID: "0d6d50d7",
+			wantProjectID: "c2c2c2c2",
 			wantIsDefault: true,
-			wantNamespace: "account_14d12545",
+			wantNamespace: "account_a1a1a1a1",
 			hintHas:       "default workspace",
 		},
 		{
 			name:          "account_ namespace maps to account default, never the orga default",
 			projects:      orgaDefaultFixture,
-			namespace:     "account_14d12545",
+			namespace:     "account_a1a1a1a1",
 			source:        acctSrc,
 			wantName:      "Default Workspace",
-			wantProjectID: "0d6d50d7",
+			wantProjectID: "c2c2c2c2",
 			wantIsDefault: true,
-			wantNamespace: "account_14d12545",
+			wantNamespace: "account_a1a1a1a1",
 			hintHas:       "default workspace",
 		},
 		{
 			name:          "account_ namespace with only the orga default listed stays unresolved",
 			projects:      orgaDefaultFixture[:1],
-			namespace:     "account_14d12545",
+			namespace:     "account_a1a1a1a1",
 			source:        acctSrc,
-			wantNamespace: "account_14d12545",
+			wantNamespace: "account_a1a1a1a1",
 			hintHas:       "default workspace",
 		},
 		{
@@ -311,8 +311,8 @@ func TestScopeFromProjectsOrgaDefault(t *testing.T) {
 func TestGrillProjectsOrgaDefaultListing(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(`[
-			{"id":"0a0a0a0a","project_id":"0a0a0a0a","account_id":"14d12545","orga_id":"4adc2778","name":"Default Index","product":"grill","protected":false,"is_default":true},
-			{"id":"0d6d50d7","project_id":"0d6d50d7","account_id":"14d12545","name":"Default Workspace","product":"grill","protected":false,"is_default":true}
+			{"id":"0a0a0a0a","project_id":"0a0a0a0a","account_id":"a1a1a1a1","orga_id":"b1b1b1b1","name":"Default Index","product":"grill","protected":false,"is_default":true},
+			{"id":"c2c2c2c2","project_id":"c2c2c2c2","account_id":"a1a1a1a1","name":"Default Workspace","product":"grill","protected":false,"is_default":true}
 		]`))
 	}))
 	defer srv.Close()
@@ -325,7 +325,7 @@ func TestGrillProjectsOrgaDefaultListing(t *testing.T) {
 	for _, line := range strings.Split(out.Projects, "\n") {
 		switch {
 		case strings.Contains(line, "Default Index"):
-			if !strings.Contains(line, "default: false") || !strings.Contains(line, "org: 4adc2778") {
+			if !strings.Contains(line, "default: false") || !strings.Contains(line, "org: b1b1b1b1") {
 				t.Errorf("orga default line = %q", line)
 			}
 		case strings.Contains(line, "Default Workspace"):
@@ -335,8 +335,8 @@ func TestGrillProjectsOrgaDefaultListing(t *testing.T) {
 		}
 	}
 
-	projects, perr := parseProjects([]byte(`[{"id":"0a0a0a0a","project_id":"0a0a0a0a","account_id":"14d12545","orga_id":"4adc2778","name":"Default Index","product":"grill","is_default":true}]`))
-	if perr != nil || len(projects) != 1 || projects[0].OrgaID != "4adc2778" {
+	projects, perr := parseProjects([]byte(`[{"id":"0a0a0a0a","project_id":"0a0a0a0a","account_id":"a1a1a1a1","orga_id":"b1b1b1b1","name":"Default Index","product":"grill","is_default":true}]`))
+	if perr != nil || len(projects) != 1 || projects[0].OrgaID != "b1b1b1b1" {
 		t.Fatalf("orga_id not decoded: %v %+v", perr, projects)
 	}
 }
