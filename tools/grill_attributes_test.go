@@ -21,7 +21,7 @@ func startAttributesStub(t *testing.T, status int, body string) (*attributesSeen
 	seen := &attributesSeen{}
 	mux := http.NewServeMux()
 	mux.HandleFunc("/index4ai/v1/projects", func(w http.ResponseWriter, r *http.Request) {
-		_, _ = w.Write([]byte(`[{"id":"p1","project_id":"p1","name":"Contracts","product":"grill"}]`))
+		_, _ = w.Write([]byte(`[{"id":"p1","project_id":"p1","name":"example-contracts","product":"grill"}]`))
 	})
 	mux.HandleFunc("/index4ai/v1/attributes", func(w http.ResponseWriter, r *http.Request) {
 		seen.requests++
@@ -76,8 +76,8 @@ func TestGrillAttributesRequestAndRendering(t *testing.T) {
 	if !strings.Contains(out.Note, "permanent") {
 		t.Errorf("note = %q, want the server note", out.Note)
 	}
-	if out.Scope == nil || out.Scope.ProjectName != "Contracts" {
-		t.Errorf("scope = %+v, want project Contracts", out.Scope)
+	if out.Scope == nil || out.Scope.ProjectName != "example-contracts" {
+		t.Errorf("scope = %+v, want project example-contracts", out.Scope)
 	}
 
 	b, _ := json.Marshal(out)

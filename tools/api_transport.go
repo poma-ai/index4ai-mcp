@@ -8,8 +8,8 @@ import (
 )
 
 // requestOrigin is the X-Request-Origin the API records for this server's calls: job
-// origin "mcp" (models.JobOriginMcp in poma-services-go) and the CRM attribution origin.
-// poma-cli's client hard-codes "cli" on every request, so apiTransport overrides it.
+// origin "mcp" and the attribution origin.
+// The client library hard-codes "cli" on every request, so apiTransport overrides it.
 const requestOrigin = "mcp"
 
 // headerClientTraceID is the API's correlation header. The API logs it next to its own

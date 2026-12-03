@@ -2,9 +2,7 @@ package tools
 
 // index4.ai HTTP client wrappers around (*client.Client).Do / DoJSON.
 //
-// Paths are relative to apiBaseURL() (https://api.index4.ai/v1). index4.ai serves the
-// retrieval product at the root: /v1/ingest is what /api/v4/grill/ingest is on the POMA
-// API (poma-services-go docs/api/index4ai/v1/openapi.yaml).
+// Paths are relative to apiBaseURL() (https://api.index4.ai/v1).
 
 import (
 	"bytes"
@@ -78,9 +76,8 @@ func doJSONWithProjectID(c *client.Client, method, endpoint string, body any, pr
 
 // grillDocsPageLimit is sent as an explicit limit on every docs request. The
 // value matches the server default, so it changes nothing about page shapes —
-// but its PRESENCE keeps this paging-aware client out of grill's legacy mode,
-// whose list_docs_legacy_truncated_total metric must only count old,
-// limit-unaware callers.
+// but its presence keeps this paging-aware client out of the legacy mode
+// used for callers that omit the limit.
 const grillDocsPageLimit = 100
 
 // grillListDocs sends GET /docs, optionally passing a pagination cursor
@@ -124,7 +121,7 @@ func grillProjectInfo(c *client.Client) ([]byte, int, error) {
 	return c.Do(http.MethodGet, "/projects/info", nil, nil)
 }
 
-// grillSanitizeFilename mirrors the sanitizeContentDispositionFilename logic in poma-cli.
+// grillSanitizeFilename replaces unsafe or empty Content-Disposition filenames.
 func grillSanitizeFilename(name string) string {
 	ext := path.Ext(name)
 	if name == "" || name == "." || name == ".." {

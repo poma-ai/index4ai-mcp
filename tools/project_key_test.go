@@ -9,13 +9,10 @@ import (
 	"testing"
 )
 
-// A project API key (poma_proj_…) selects its project by itself. Found during
-// the 2026-09-09 production e2e test: with the recommended project-key setup,
-// index4ai_docs_list reported "default grill workspace — no specific project is
-// selected" for documents that live in the named project `immoscout`, because
-// /projects (403 for project keys) yielded no listing to name it. The source
-// must say the key chose the project, and the hint must never claim the
-// default workspace for a proj_ namespace.
+// A project API key (poma_proj_…) selects its project by itself. Since
+// /projects returns 403 for project keys, use /projects/info to name it.
+// The source must say the key chose the project, and the hint must never
+// claim the default workspace for a proj_ namespace.
 
 func TestProjectIDSourceProjectKey(t *testing.T) {
 	id, src := projectIDSource("poma_proj_gr_abc", "")
@@ -35,25 +32,25 @@ func TestProjectIDSourceProjectKey(t *testing.T) {
 }
 
 func TestScopeFromProjectsProjectKey(t *testing.T) {
-	bound := []grillProject{{ID: "242d", ProjectID: "242d", AccountID: "bdaa", Name: "immoscout", Product: "grill"}}
+	bound := []grillProject{{ID: "c0c0", ProjectID: "c0c0", AccountID: "a0a0", Name: "example-project", Product: "grill"}}
 
 	// docs_list path: namespace known, listing = the single /projects/info entry.
-	got := scopeFromProjects(bound, "", "proj_242d", sourceProjectKey)
-	if got.ProjectName != "immoscout" || got.IsDefault || got.Source != sourceProjectKey {
+	got := scopeFromProjects(bound, "", "proj_c0c0", sourceProjectKey)
+	if got.ProjectName != "example-project" || got.IsDefault || got.Source != sourceProjectKey {
 		t.Fatalf("namespace+key: %+v", got)
 	}
-	if !strings.Contains(got.Hint, `"immoscout"`) || !strings.Contains(got.Hint, "project API key") || strings.Contains(got.Hint, "default workspace") {
+	if !strings.Contains(got.Hint, `"example-project"`) || !strings.Contains(got.Hint, "project API key") || strings.Contains(got.Hint, "default workspace") {
 		t.Fatalf("hint = %q", got.Hint)
 	}
 
 	// ingest/search path: no namespace, no id — the key alone selects.
 	got = scopeFromProjects(bound, "", "", sourceProjectKey)
-	if got.ProjectName != "immoscout" || got.Namespace != "proj_242d" {
+	if got.ProjectName != "example-project" || got.Namespace != "proj_c0c0" {
 		t.Fatalf("key only: %+v", got)
 	}
 
 	// Listing unavailable: still never "default workspace".
-	got = scopeFromProjects(nil, "", "proj_242d", sourceProjectKey)
+	got = scopeFromProjects(nil, "", "proj_c0c0", sourceProjectKey)
 	if strings.Contains(got.Hint, "default workspace") || !strings.Contains(got.Hint, "project API key") {
 		t.Fatalf("nil listing hint = %q", got.Hint)
 	}
@@ -64,8 +61,8 @@ func TestScopeFromProjectsProjectKey(t *testing.T) {
 
 	// Account credential with a proj_ namespace but a failed listing: name the
 	// namespace, do not claim the default workspace.
-	got = scopeFromProjects(nil, "", "proj_242d", "account default (no project_id set)")
-	if strings.Contains(got.Hint, "default workspace") || !strings.Contains(got.Hint, "proj_242d") {
+	got = scopeFromProjects(nil, "", "proj_c0c0", "account default (no project_id set)")
+	if strings.Contains(got.Hint, "default workspace") || !strings.Contains(got.Hint, "proj_c0c0") {
 		t.Fatalf("account+proj namespace hint = %q", got.Hint)
 	}
 }
@@ -108,7 +105,7 @@ func TestGrillProjectsWithProjectKeyUsesProjectInfo(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		paths = append(paths, r.URL.Path)
 		if strings.HasSuffix(r.URL.Path, "/projects/info") {
-			_, _ = w.Write([]byte(`{"id":"242d","project_id":"242d","account_id":"bdaa","name":"immoscout","product":"grill","protected":false,"is_default":false}`))
+			_, _ = w.Write([]byte(`{"id":"c0c0","project_id":"c0c0","account_id":"a0a0","name":"example-project","product":"grill","protected":false,"is_default":false}`))
 			return
 		}
 		w.WriteHeader(http.StatusForbidden)
@@ -121,7 +118,7 @@ func TestGrillProjectsWithProjectKeyUsesProjectInfo(t *testing.T) {
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
 	}
-	if out.Code != "" || !strings.Contains(out.Projects, "immoscout") || !strings.Contains(out.Projects, "project API key") {
+	if out.Code != "" || !strings.Contains(out.Projects, "example-project") || !strings.Contains(out.Projects, "project API key") {
 		t.Fatalf("out = %+v", out)
 	}
 	if len(paths) != 1 || !strings.HasSuffix(paths[0], "/projects/info") {

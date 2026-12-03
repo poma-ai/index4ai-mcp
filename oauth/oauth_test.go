@@ -38,7 +38,7 @@ func goodClaims(aud string) *oauthClaims {
 
 func TestRequireBearer(t *testing.T) {
 	const testSecret = "test-secret-32-bytes-long-enough!"
-	const testResource = "https://mcp.grill.poma-ai.com/"
+	const testResource = "https://mcp.example.com/"
 
 	// Override package-level vars for these tests.
 	orig := jwtSecret
@@ -130,9 +130,9 @@ func TestRequireBearer(t *testing.T) {
 		{
 			name: "aud trailing-slash mismatch passes (Claude Desktop)",
 			setup: func(r *http.Request) {
-				// testResource has a trailing slash; Claude Code/langdock send the
+				// testResource has a trailing slash; some clients send the
 				// audience without one. The comparison must accept both.
-				tok := makeToken(t, []byte(testSecret), goodClaims("https://mcp.grill.poma-ai.com"))
+				tok := makeToken(t, []byte(testSecret), goodClaims("https://mcp.example.com"))
 				r.Header.Set("Authorization", "Bearer "+tok)
 			},
 			wantStatus: http.StatusOK,
@@ -175,13 +175,13 @@ func TestAudContains(t *testing.T) {
 		target string
 		want   bool
 	}{
-		{jwt.ClaimStrings{"https://mcp.grill.poma-ai.com/"}, "https://mcp.grill.poma-ai.com/", true},
-		{jwt.ClaimStrings{"https://mcp.grill.poma-ai.com"}, "https://mcp.grill.poma-ai.com/", true},  // aud no slash, target slash
-		{jwt.ClaimStrings{"https://mcp.grill.poma-ai.com/"}, "https://mcp.grill.poma-ai.com", true},  // aud slash, target no slash
-		{jwt.ClaimStrings{"https://other.com/"}, "https://mcp.grill.poma-ai.com/", false},
-		{jwt.ClaimStrings{"https://a.com/", "https://mcp.grill.poma-ai.com/"}, "https://mcp.grill.poma-ai.com/", true},
-		{jwt.ClaimStrings{}, "https://mcp.grill.poma-ai.com/", false},
-		{nil, "https://mcp.grill.poma-ai.com/", false},
+		{jwt.ClaimStrings{"https://mcp.example.com/"}, "https://mcp.example.com/", true},
+		{jwt.ClaimStrings{"https://mcp.example.com"}, "https://mcp.example.com/", true}, // aud no slash, target slash
+		{jwt.ClaimStrings{"https://mcp.example.com/"}, "https://mcp.example.com", true}, // aud slash, target no slash
+		{jwt.ClaimStrings{"https://other.example.com/"}, "https://mcp.example.com/", false},
+		{jwt.ClaimStrings{"https://a.example.com/", "https://mcp.example.com/"}, "https://mcp.example.com/", true},
+		{jwt.ClaimStrings{}, "https://mcp.example.com/", false},
+		{nil, "https://mcp.example.com/", false},
 	}
 	for _, tc := range tests {
 		got := audContains(tc.aud, tc.target)

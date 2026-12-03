@@ -83,7 +83,7 @@ var grillIngestInputSchema = &jsonschema.Schema{
 const ingestURLDescription = "Remote URL for the index4.ai server to fetch and ingest. Mutually exclusive with file_base64. The MCP does not download it: the server fetches the URL. Preferred for large files."
 
 // grillOutcomeSchema describes the optional `grill` object the gateway attaches
-// to a job status (poma-services-go#133). Omitted when the gateway did not send it.
+// to a job status. Omitted when the gateway did not send it.
 // Sharing this pointer across tools is fine (like scopeSchema); never reference it
 // twice within one tool's schema — jsonschema-go requires a tree (see copySchema).
 var grillOutcomeSchema = &jsonschema.Schema{
@@ -153,7 +153,7 @@ type GrillIngestOutput struct {
 	JobID  string          `json:"job_id,omitempty"`
 	Events []jobStatusFull `json:"events,omitempty"`
 	// Grill is the gateway's dedup/replacement outcome from the final status
-	// event (poma-services-go#133); nil when the gateway did not send one.
+	// event; nil when the gateway did not send one.
 	Grill *jobGrillOutcome `json:"grill,omitempty"`
 	Scope *GrillScope      `json:"scope,omitempty"`
 	// GrillError promotes error, code, retryable, retry_after_seconds to the top level.
@@ -175,7 +175,7 @@ func grillIngestWithWait(ctx context.Context, req *mcp.CallToolRequest, input Gr
 	}
 
 	projectID := input.ProjectID
-	// Legacy labels travel as attributes.labels; no X-Labels header (D157).
+	// Legacy labels travel as attributes.labels; no X-Labels header.
 	meta, aerr := encodeIngestMeta(labelItemsFromMap(input.Labels), labelsSourceArg, input.Attributes, input.AttributeSchema)
 	if aerr != nil {
 		return errResult(), GrillIngestOutput{GrillError: errOut(CodeInvalidInput, "%s", aerr.Error())}, nil
@@ -425,7 +425,7 @@ type GrillSearchOutput struct {
 	Context string `json:"context,omitempty"`
 	// omitzero (not omitempty): a nil map (null or absent from the API) is
 	// omitted; a non-nil empty map (`assets: {}`) is emitted as `"assets":{}`.
-	// In practice the API sends `assets: null` for no-figures and api/go's
+	// In practice the API sends `assets: null` for no-figures and Go's
 	// omitempty collapses it to absent, so it is simply dropped.
 	Assets map[string]any `json:"assets,omitzero"`
 	Scope  *GrillScope    `json:"scope,omitempty"`
@@ -1049,7 +1049,7 @@ type GrillJobStatusResult struct {
 	JobID      string `json:"job_id"`
 	Status     string `json:"status,omitempty"`
 	IsTerminal bool   `json:"is_terminal"`
-	// Grill is the gateway's dedup/replacement outcome (poma-services-go#133);
+	// Grill is the gateway's dedup/replacement outcome;
 	// nil when the gateway did not send one.
 	Grill *jobGrillOutcome `json:"grill,omitempty"`
 	// GrillError promotes error, code, retryable, retry_after_seconds to the top level.

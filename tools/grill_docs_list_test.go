@@ -97,7 +97,7 @@ func docsPage(t *testing.T, docIDs []string, total int, hasMore bool, nextCursor
 	}
 	page := map[string]any{
 		"documents":       docs,
-		"namespace":       "account_14d12545",
+		"namespace":       "account_a1a1a1a1",
 		"total_documents": total,
 	}
 	if !legacy {

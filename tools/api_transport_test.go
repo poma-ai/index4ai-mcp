@@ -7,7 +7,7 @@ import (
 	"testing"
 )
 
-// Every request of one client carries origin "mcp" (overriding poma-cli's "cli") and
+// Every request of one client carries origin "mcp" (overriding the client library's "cli") and
 // the same client trace id; another client gets another id.
 func TestGrillClientStampsOriginAndTraceID(t *testing.T) {
 	var got []http.Header

@@ -24,8 +24,7 @@ import (
 // an API sets its own stub with t.Setenv, which restores the dead one
 // afterwards; a test that forgets falls through to the dead stub, and the run
 // fails listing the stray requests — instead of the request silently going to
-// https://api.index4.ai. (2026-10-01, in poma-grill-mcp: a test that called the
-// upload handler without a stub uploaded a real document to production.)
+// https://api.index4.ai.
 //
 // The env reset alone can be undone by a test (base_url_test.go clears
 // POMA_API_BASE_URL to check the default), so TestMain also installs

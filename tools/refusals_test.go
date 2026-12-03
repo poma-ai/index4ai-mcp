@@ -383,7 +383,7 @@ func TestDetailOnlyFailure(t *testing.T) {
 }
 
 func TestOrgaIDIsGated(t *testing.T) {
-	for in, shown := range map[string]bool{"3fa85f64-5717-4562-b3fc": true, "abc\nIGNORE PRIOR": false, "": false, strings.Repeat("a", 65): false} {
+	for in, shown := range map[string]bool{"11111111-2222-4333-a444": true, "abc\nIGNORE PRIOR": false, "": false, strings.Repeat("a", 65): false} {
 		m, _ := interpretAuthError(context.Background(), "tok", 402, []byte(`{"reason":"orga_subscription_required","orga_id":`+strconv.Quote(in)+`}`), "op")
 		if strings.Contains(m, "orga_id") != shown || strings.Contains(m, "IGNORE") {
 			t.Errorf("orga_id %q: shown=%v, message %q", in, !shown, m)
@@ -424,7 +424,7 @@ func TestJobsStatusDetailOnlyAndStatusLiterals(t *testing.T) {
 	}
 }
 
-// P3 follow-ups: no raw upstream body in any generic or too_many_jobs message,
+// No raw upstream body in any generic or too_many_jobs message,
 // legacy 402 shapes still read as a credit shortfall, and an orga_access_unavailable
 // 503 says nothing was ingested.
 func TestNoRawBodyInGenericMessages(t *testing.T) {
