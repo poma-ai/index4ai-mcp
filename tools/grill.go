@@ -30,7 +30,7 @@ var projectIDSchema = &jsonschema.Schema{
 // branch on `code` instead of string-matching the prose `error`.
 var errorCodeSchema = &jsonschema.Schema{
 	Type:        "string",
-	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required (credits exhausted), storage_cap_exceeded (storage or file allowance reached), orga_subscription_required, project_protected, forbidden, too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, upstream_error, transport_error, parse_error, job_failed, stream_error. Branch on this — never on the prose error string.",
+	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required (credits exhausted, subscription ended, or an unrecognised billing refusal), storage_cap_exceeded (storage or file allowance reached), orga_subscription_required, project_protected, forbidden, too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, upstream_error, transport_error, parse_error, job_failed, stream_error. Branch on this — never on the prose error string.",
 }
 
 // retryableSchema documents the retryable boolean shared across output schemas.
@@ -48,7 +48,7 @@ var retryAfterSchema = &jsonschema.Schema{
 // errorHandlingGuidance is appended to every error-returning tool's description
 // so the calling LLM branches on the machine-readable `code`/`retryable` fields
 // rather than string-matching the prose `error`.
-const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`/5xx `upstream_error`) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted; `storage_cap_exceeded` means delete documents or use a larger plan (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` was already retried and is a throttle, not a failure."
+const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`/5xx `upstream_error`) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted or the project payer's subscription ended, or an unrecognised billing refusal (read the message); `storage_cap_exceeded` means delete documents, use a larger plan, or subscribe if no subscription covers the project (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` was already retried and is a throttle, not a failure."
 
 var grillIngestInputSchema = &jsonschema.Schema{
 	Type: "object",
@@ -207,13 +207,7 @@ func grillIngestWithWait(ctx context.Context, req *mcp.CallToolRequest, input Gr
 	if len(events) > 0 {
 		last := events[len(events)-1]
 		if last.Status == "failed" {
-			msg := "job failed"
-			if last.Error != "" {
-				msg = "job failed: " + last.Error
-				if strings.Contains(last.Error, "fair use: ingest paused") {
-					msg += " (ingest is paused by fair use, not a job-capacity problem: tell the user and re-ingest later, polling jobs does not help)"
-				}
-			}
+			msg := jobFailureMessage(&last)
 			slog.Error("index4ai ingest job failed", "job_id", jobID)
 			return errResult(), GrillIngestOutput{JobID: jobID, Events: events, GrillError: errOut(CodeJobFailed, "%s", msg)}, nil
 		}
@@ -253,16 +247,7 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 	if authErr, authCode := interpretAuthError(ctx, input.Token, st, body, "index4.ai ingest"); authErr != "" {
 		return "", errOut(authCode, "%s", authErr)
 	}
-	if ge, ok := interpretFairUse(st, body, "index4.ai ingest"); ok {
-		return "", ge
-	}
-	if throttle, retryAfter, ok := interpretTooManyJobs(st, body); ok {
-		return "", GrillError{Error: throttle, Code: CodeTooManyJobs, Retryable: isRetryableCode(CodeTooManyJobs, 0), RetryAfterSeconds: retryAfter}
-	}
-	if ge, ok := interpretUnknownTooManyRequests(st, body, "index4.ai ingest"); ok {
-		return "", ge
-	}
-	if ge, ok := ingestUnavailable(st, body, "index4.ai ingest"); ok {
+	if ge, ok := classifyIngestRefusal(st, body, "index4.ai ingest"); ok {
 		return "", ge
 	}
 	if conflict, ok := interpretProjectConflict(st, body, "index4.ai ingest"); ok {
@@ -340,13 +325,7 @@ func GrillIngestResume(ctx context.Context, req *mcp.CallToolRequest, input Gril
 	if len(events) > 0 {
 		last := events[len(events)-1]
 		if last.Status == "failed" {
-			msg := "job failed"
-			if last.Error != "" {
-				msg = "job failed: " + last.Error
-				if strings.Contains(last.Error, "fair use: ingest paused") {
-					msg += " (ingest is paused by fair use, not a job-capacity problem: tell the user and re-ingest later, polling jobs does not help)"
-				}
-			}
+			msg := jobFailureMessage(&last)
 			slog.Error("index4ai ingest resume job failed", "job_id", input.JobID)
 			return errResult(), GrillIngestOutput{JobID: input.JobID, Events: events, GrillError: errOut(CodeJobFailed, "%s", msg)}, nil
 		}
@@ -1126,6 +1105,12 @@ func GrillJobsStatus(ctx context.Context, _ *mcp.CallToolRequest, input GrillJob
 			}
 			terminal := s.IsTerminal || isTerminalGrillStatus(s.Status)
 			res := GrillJobStatusResult{JobID: id, Status: s.Status, IsTerminal: terminal, Grill: s.Grill, GrillError: GrillError{Error: s.Error}}
+			if res.Error == "" && s.Detail != "" && res.Status == "failed" {
+				res.Error = s.Detail
+			}
+			if jobFairUsePaused(s) {
+				res.Error += fairUseJobHint
+			}
 			if res.Status == "failed" || res.Error != "" {
 				// Terminal job failure (or an error surfaced on a non-terminal status)
 				// — not retryable; fix the source doc.

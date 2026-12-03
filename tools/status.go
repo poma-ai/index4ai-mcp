@@ -19,6 +19,7 @@ type jobStatusFull struct {
 	IsTerminal bool             `json:"is_terminal"`
 	Status     string           `json:"status"`
 	Error      string           `json:"error,omitempty"`
+	Detail     string           `json:"detail,omitempty"`
 	Grill      *jobGrillOutcome `json:"grill,omitempty"`
 }
 

@@ -450,15 +450,15 @@ func interpretPaymentRequired(src string, body []byte, operation string) (msg, c
 	switch e.Reason {
 	case "quota_exceeded":
 		return fmt.Sprintf(
-			"%s: credits exhausted (HTTP 402, quota_exceeded). The account associated with the token provided via %s has no remaining credits. "+
-				"Visit %s to check usage and add credits or change plan.",
+			"%s: credits exhausted or subscription ended (HTTP 402, quota_exceeded). The payer of this project (the account behind the token provided via %s, or the organisation that owns the project) "+
+				"has no credits left, or its subscription has ended. Check the payer's credits and subscription at %s: add credits, or renew the subscription if it ended.",
 			operation, src, consoleURL(),
 		), CodePaymentRequired
 	case "storage_cap_exceeded":
 		return fmt.Sprintf(
 			"%s: storage or file allowance reached (HTTP 402, storage_cap_exceeded). The plan covering this project cannot hold more documents or pages "+
 				"(this also applies when no subscription covers the project). Adding credits does not help. "+
-				"Delete documents you no longer need, or move to a larger plan at %s.",
+				"Delete documents you no longer need, move to a larger plan, or, if no subscription covers the project, subscribe, at %s.",
 			operation, consoleURL(),
 		), CodeStorageCapExceeded
 	case "orga_subscription_required":
@@ -478,7 +478,7 @@ func interpretPaymentRequired(src string, body []byte, operation string) (msg, c
 	}
 	return fmt.Sprintf(
 		"%s: payment required (HTTP 402, reason: %s). The request was refused for billing reasons. Check usage and plan at %s. Server: %s",
-		operation, reason, consoleURL(), strings.TrimSpace(string(body)),
+		operation, reason, consoleURL(), echoBody(body),
 	), CodePaymentRequired
 }
 
@@ -522,7 +522,7 @@ func interpretFairUse(statusCode int, body []byte, operation string) (GrillError
 					"This is not a job-capacity problem: polling index4ai_jobs_status does not help. "+
 					"Ingest resumes when the account's fair-use level recovers, at the latest when the plan's period refills. "+
 					"Tell the user, do not retry in a loop, and retry the same ingest no sooner than ~%ds. Searching still works. Server: %s",
-				operation, retry, e.Error),
+				operation, retry, echoBody(body)),
 			Code: CodeFairUseIngestStopped, Retryable: isRetryableCode(CodeFairUseIngestStopped, 0), RetryAfterSeconds: retry,
 		}, true
 	case "fair_use_search_throttled":
@@ -530,7 +530,7 @@ func interpretFairUse(statusCode int, body []byte, operation string) (GrillError
 			Error: fmt.Sprintf(
 				"%s: search throttled by fair use (HTTP 429, fair_use_search_throttled). The search did NOT fail permanently: "+
 					"the account exceeded the search pace of its fair-use level. Tell the user it was throttled, wait ~%ds, then retry the same search. Server: %s",
-				operation, retry, e.Error),
+				operation, retry, echoBody(body)),
 			Code: CodeFairUseSearchThrottled, Retryable: isRetryableCode(CodeFairUseSearchThrottled, 0), RetryAfterSeconds: retry,
 		}, true
 	}
@@ -554,13 +554,16 @@ func interpretUnknownTooManyRequests(statusCode int, body []byte, operation stri
 	}
 	return GrillError{
 		Error: fmt.Sprintf("%s: too many requests (HTTP 429, reason: %s). Wait ~%ds, then retry. Server: %s",
-			operation, reason, retry, strings.TrimSpace(string(body))),
+			operation, reason, retry, echoBody(body)),
 		Code: CodeUpstreamError, Retryable: true, RetryAfterSeconds: retry,
 	}, true
 }
 
-// ingestUnavailable maps a 503 on ingest (the fair-use state was unreadable and
-// the ingest failed closed, Retry-After 5) to a retriable error.
+// ingestUnavailable maps a 503 on ingest to a retriable error. The body does
+// not prove which layer answered (the API fails an ingest closed with Retry-After
+// 5 when it cannot read its fair-use state, but a proxy answers 503 too), so the
+// message claims only what is known: the request was not accepted or its
+// outcome is unknown.
 func ingestUnavailable(statusCode int, body []byte, operation string) (GrillError, bool) {
 	if statusCode != http.StatusServiceUnavailable {
 		return GrillError{}, false
@@ -571,8 +574,73 @@ func ingestUnavailable(statusCode int, body []byte, operation string) (GrillErro
 		retry = defaultRetryAfter
 	}
 	return GrillError{
-		Error: fmt.Sprintf("%s: temporarily unavailable (HTTP 503). The document was NOT ingested; this is transient. Retry the same ingest after ~%ds. Server: %s",
-			operation, retry, strings.TrimSpace(string(body))),
+		Error: fmt.Sprintf("%s: temporarily unavailable (HTTP 503). The request was not accepted or its outcome is unknown. This is transient: "+
+			"check index4ai_docs_list or index4ai_jobs_status before re-submitting, then retry after ~%ds. Re-ingesting the same file is safe: identical content is deduplicated. Server: %s",
+			operation, retry, echoBody(body)),
 		Code: CodeUpstreamError, Retryable: true, RetryAfterSeconds: retry,
 	}, true
+}
+
+// classifyIngestRefusal is the one place that turns a non-success ingest
+// answer into a classified error, shared by the MCP tools and /ingest-upload.
+// Order matters: fair-use reasons before the job-capacity check (which treats a
+// reasonless 429 as capacity), the unknown-reason 429 after it.
+func classifyIngestRefusal(status int, body []byte, operation string) (GrillError, bool) {
+	if ge, ok := interpretFairUse(status, body, operation); ok {
+		return ge, true
+	}
+	if msg, retryAfter, ok := interpretTooManyJobs(status, body); ok {
+		return GrillError{Error: msg, Code: CodeTooManyJobs, Retryable: isRetryableCode(CodeTooManyJobs, 0), RetryAfterSeconds: retryAfter}, true
+	}
+	if ge, ok := interpretUnknownTooManyRequests(status, body, operation); ok {
+		return ge, true
+	}
+	return ingestUnavailable(status, body, operation)
+}
+
+// echoBodyMax bounds how much of an upstream body the new refusal messages echo.
+const echoBodyMax = 300
+
+// echoBody returns the parsed `error` field when the body carries one, else the
+// start of the body, with control characters stripped and at most echoBodyMax
+// characters, so a proxy's HTML page or backend names are not relayed whole.
+func echoBody(body []byte) string {
+	text := parseRefusal(body).Error
+	if text == "" {
+		text = string(body)
+	}
+	text = strings.Map(func(r rune) rune {
+		if r < 0x20 || r == 0x7f {
+			return -1
+		}
+		return r
+	}, strings.TrimSpace(text))
+	if r := []rune(text); len(r) > echoBodyMax {
+		text = string(r[:echoBodyMax]) + "..."
+	}
+	return text
+}
+
+// jobFairUsePaused reports whether a job status says the job was stopped by the
+// fair-use ingest pause. The text may sit in `error` or in `detail`.
+func jobFairUsePaused(s *jobStatusFull) bool {
+	return strings.Contains(strings.ToLower(s.Error+" "+s.Detail), "fair use: ingest paused")
+}
+
+const fairUseJobHint = " (ingest is paused by fair use, not a job-capacity problem: tell the user and submit a fresh ingest after the pause clears; polling again only re-reads this failed job)"
+
+// jobFailureMessage builds the job_failed text for a failed job status.
+func jobFailureMessage(s *jobStatusFull) string {
+	msg := "job failed"
+	text := s.Error
+	if text == "" {
+		text = s.Detail
+	}
+	if text != "" {
+		msg = "job failed: " + text
+	}
+	if jobFairUsePaused(s) {
+		msg += fairUseJobHint
+	}
+	return msg
 }

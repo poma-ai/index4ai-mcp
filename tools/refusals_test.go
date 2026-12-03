@@ -2,6 +2,7 @@ package tools
 
 import (
 	"context"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -39,7 +40,7 @@ func TestIngestRefusalsByReason(t *testing.T) {
 		{"429 unknown reason shows the reason", 429, `{"code":429,"reason":"brand_new","retry_after_seconds":9}`,
 			CodeUpstreamError, true, 9, []string{"reason: brand_new"}, []string{"job queue full", "fair use"}},
 		{"503 fails closed and is retriable", 503, `{"error":"unavailable"}`,
-			CodeUpstreamError, true, 5, []string{"temporarily unavailable", "NOT ingested"}, nil},
+			CodeUpstreamError, true, 5, []string{"temporarily unavailable", "outcome is unknown"}, nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -145,5 +146,140 @@ func TestRetryableContractIncludesFairUse(t *testing.T) {
 		if isRetryableCode(c, 0) {
 			t.Errorf("%s must be terminal", c)
 		}
+	}
+}
+
+// /ingest-upload shares the classifier with the MCP ingest tools, so every
+// refusal must come back with the same code, retry hint and HTTP status.
+func TestIngestUploadRefusalsByReason(t *testing.T) {
+	tests := []struct {
+		name      string
+		status    int
+		body      string
+		wantCode  string
+		wantRetry bool
+		wantAfter int
+	}{
+		{"402 quota_exceeded", 402, `{"reason":"quota_exceeded"}`, CodePaymentRequired, false, 0},
+		{"402 storage_cap_exceeded", 402, `{"reason":"storage_cap_exceeded"}`, CodeStorageCapExceeded, false, 0},
+		{"402 orga_subscription_required", 402, `{"reason":"orga_subscription_required","orga_id":"o1"}`, CodeOrgaSubscriptionRequired, false, 0},
+		{"402 unknown reason", 402, `{"reason":"brand_new"}`, CodePaymentRequired, false, 0},
+		{"429 too_many_jobs", 429, `{"reason":"too_many_jobs","retry_after_seconds":7}`, CodeTooManyJobs, true, 7},
+		{"429 no reason stays too_many_jobs", 429, `{}`, CodeTooManyJobs, true, 5},
+		{"429 fair_use_ingest_stopped", 429, `{"reason":"fair_use_ingest_stopped","retry_after_seconds":3600}`, CodeFairUseIngestStopped, true, 3600},
+		{"429 unknown reason", 429, `{"reason":"brand_new","retry_after_seconds":9}`, CodeUpstreamError, true, 9},
+		{"503 keeps its retry hint", 503, `<html>bad gateway</html>`, CodeUpstreamError, true, 5},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.WriteHeader(tt.status)
+				_, _ = w.Write([]byte(tt.body))
+			}))
+			defer srv.Close()
+			t.Setenv("POMA_API_BASE_URL", srv.URL)
+			req := httptest.NewRequest(http.MethodPost, "/ingest-upload", strings.NewReader("hello world"))
+			req = req.WithContext(WithAPIToken(req.Context(), "tok"))
+			rec := httptest.NewRecorder()
+			HandleIngestUpload(rec, req)
+			if rec.Code != tt.status {
+				t.Fatalf("http status = %d, want %d", rec.Code, tt.status)
+			}
+			var got GrillError
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatalf("%v: %s", err, rec.Body.String())
+			}
+			if got.Code != tt.wantCode || got.Retryable != tt.wantRetry || got.RetryAfterSeconds != tt.wantAfter {
+				t.Fatalf("code=%q retryable=%v after=%d, want %q %v %d: %s", got.Code, got.Retryable, got.RetryAfterSeconds, tt.wantCode, tt.wantRetry, tt.wantAfter, got.Error)
+			}
+		})
+	}
+}
+
+// Message content: the remedies named for 402s, and the 503 claims only what is known.
+func TestRefusalMessageContent(t *testing.T) {
+	msg := func(status int, body string) string {
+		m, _ := interpretAuthError(context.Background(), "tok", status, []byte(body), "op")
+		return m
+	}
+	for _, c := range []struct {
+		name, got string
+		want      []string
+	}{
+		{"quota_exceeded covers an ended subscription", msg(402, `{"reason":"quota_exceeded"}`), []string{"subscription has ended", "renew"}},
+		{"storage cap covers no subscription", msg(402, `{"reason":"storage_cap_exceeded"}`), []string{"no subscription covers the project, subscribe"}},
+	} {
+		for _, w := range c.want {
+			if !strings.Contains(c.got, w) {
+				t.Errorf("%s: missing %q in %s", c.name, w, c.got)
+			}
+		}
+	}
+	ge, _ := ingestUnavailable(503, []byte(`<html>proxy</html>`), "op")
+	if strings.Contains(ge.Error, "NOT ingested") || !strings.Contains(ge.Error, "outcome is unknown") || !strings.Contains(ge.Error, "deduplicated") {
+		t.Errorf("503 wording: %s", ge.Error)
+	}
+}
+
+func TestEchoBody(t *testing.T) {
+	long := strings.Repeat("x", 500)
+	tests := []struct {
+		name, body, want string
+		maxLen           int
+	}{
+		{"prefers the parsed error field", `{"error":"nope","backend":"secret-svc"}`, "nope", 0},
+		{"strips control characters", "a\x00b\x1b[31mc\nd", "ab[31mcd", 0},
+		{"caps a long body", long, "", 303},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			got := echoBody([]byte(tt.body))
+			if tt.want != "" && got != tt.want {
+				t.Fatalf("got %q, want %q", got, tt.want)
+			}
+			if tt.maxLen != 0 && len([]rune(got)) != tt.maxLen {
+				t.Fatalf("len = %d, want %d", len([]rune(got)), tt.maxLen)
+			}
+		})
+	}
+	g, _ := interpretUnknownTooManyRequests(429, []byte(`<html>`+long+`</html>`), "op")
+	if strings.Count(g.Error, "x") > echoBodyMax {
+		t.Errorf("generic message echoes more than %d chars", echoBodyMax)
+	}
+}
+
+// A job stopped by the fair-use pause gets the same hint on every path that
+// reports a failed job, whether the text is in `error` or in `detail`.
+func TestJobFairUsePausedHint(t *testing.T) {
+	for _, tt := range []struct{ name, json string }{
+		{"in error", `{"status":"failed","is_terminal":true,"error":"fair use: ingest paused"}`},
+		{"in detail", `{"status":"failed","is_terminal":true,"code":429,"detail":"fair use: ingest paused"}`},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = w.Write([]byte(tt.json))
+			}))
+			defer srv.Close()
+			t.Setenv("POMA_API_BASE_URL", srv.URL)
+			_, out, err := GrillJobsStatus(context.Background(), nil, GrillJobsStatusInput{Token: "tok", JobIDs: []string{"j1"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if e := out.Results[0].Error; !strings.Contains(e, "fair use: ingest paused") || !strings.Contains(e, "fresh ingest") {
+				t.Fatalf("jobs_status error lacks the hint: %q", e)
+			}
+			var s jobStatusFull
+			if err := json.Unmarshal([]byte(tt.json), &s); err != nil {
+				t.Fatal(err)
+			}
+			if m := jobFailureMessage(&s); !strings.Contains(m, "fresh ingest") {
+				t.Fatalf("sync/resume message lacks the hint: %q", m)
+			}
+		})
+	}
+	var plain jobStatusFull
+	_ = json.Unmarshal([]byte(`{"status":"failed","error":"corrupt file"}`), &plain)
+	if strings.Contains(jobFailureMessage(&plain), "fair use") {
+		t.Error("an unrelated failure must not get the hint")
 	}
 }
