@@ -491,9 +491,9 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 			}, projectID)
 		}
 		if ge, ok := interpretFairUse(st, respBody, "index4.ai search"); err == nil && ok && attempt < searchThrottleRetries {
-			wait := time.Duration(ge.RetryAfterSeconds) * time.Second
-			if wait > searchThrottleMaxWait {
-				wait = searchThrottleMaxWait
+			wait := searchThrottleMaxWait
+			if secs := ge.RetryAfterSeconds; secs > 0 && secs < int(searchThrottleMaxWait/time.Second) {
+				wait = time.Duration(secs) * time.Second
 			}
 			slog.Info("index4ai search throttled, retrying", "attempt", attempt+1, "wait", wait)
 			if throttleSleep(ctx, wait) {

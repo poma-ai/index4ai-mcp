@@ -74,7 +74,7 @@ func TestIngestRefusalsByReason(t *testing.T) {
 // clears; a persistent throttle is reported as a throttle, not a failure.
 func TestSearchFairUseThrottle(t *testing.T) {
 	throttled := `{"code":429,"reason":"fair_use_search_throttled","error":"slow down","retry_after_seconds":30}`
-	run := func(t *testing.T, throttledCalls int32) (GrillSearchOutput, int32, []time.Duration) {
+	run := func(t *testing.T, throttledCalls int32, throttled string) (GrillSearchOutput, int32, []time.Duration) {
 		var calls int32
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.URL.Path != "/index4ai/v1/search" {
@@ -102,7 +102,7 @@ func TestSearchFairUseThrottle(t *testing.T) {
 	}
 
 	t.Run("recovers after one throttle, wait is capped", func(t *testing.T) {
-		out, calls, waits := run(t, 1)
+		out, calls, waits := run(t, 1, throttled)
 		if out.Error != "" || calls != 2 {
 			t.Fatalf("error=%q calls=%d, want success on call 2", out.Error, calls)
 		}
@@ -110,8 +110,17 @@ func TestSearchFairUseThrottle(t *testing.T) {
 			t.Fatalf("waits=%v, want one wait capped at %v", waits, searchThrottleMaxWait)
 		}
 	})
+	t.Run("huge or non-positive retry hints neither overflow nor retry at once", func(t *testing.T) {
+		for _, secs := range []string{"9999999999999", "0", "-5"} {
+			body := `{"code":429,"reason":"fair_use_search_throttled","error":"x","retry_after_seconds":` + secs + `}`
+			_, calls, waits := run(t, 1, body)
+			if calls != 2 || len(waits) != 1 || waits[0] <= 0 || waits[0] > searchThrottleMaxWait {
+				t.Fatalf("retry_after_seconds=%s: calls=%d waits=%v, want one wait in (0, %v]", secs, calls, waits, searchThrottleMaxWait)
+			}
+		}
+	})
 	t.Run("persistent throttle is reported as throttled and retryable", func(t *testing.T) {
-		out, calls, _ := run(t, 100)
+		out, calls, _ := run(t, 100, throttled)
 		if calls != int32(1+searchThrottleRetries) {
 			t.Fatalf("calls=%d, want %d", calls, 1+searchThrottleRetries)
 		}
