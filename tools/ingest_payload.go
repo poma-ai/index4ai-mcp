@@ -214,8 +214,8 @@ func HandleIngestUpload(w http.ResponseWriter, r *http.Request) {
 		writeIngestUploadError(w, st, GrillError{Error: authErr, Code: authCode})
 		return
 	}
-	if throttle, retryAfter, ok := interpretTooManyJobs(st, body); ok {
-		writeIngestUploadError(w, st, GrillError{Error: throttle, Code: CodeTooManyJobs, Retryable: isRetryableCode(CodeTooManyJobs, 0), RetryAfterSeconds: retryAfter})
+	if ge, ok := classifyIngestRefusal(st, body, "index4.ai ingest"); ok {
+		writeIngestUploadError(w, st, ge)
 		return
 	}
 	if st != http.StatusCreated {

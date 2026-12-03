@@ -110,6 +110,6 @@ User: "what does the Acme MSA say about termination?"
 ## Errors
 
 Errors carry a machine-readable `code`. `auth_expired`, `forbidden`, and `invalid_input`
-are terminal; `transport_error` and 5xx `upstream_error` are retryable after
+are terminal; `fair_use_search_throttled`, `transport_error` and 5xx `upstream_error` are retryable after
 `retry_after_seconds`. The full table lives in the sibling `index4ai-add-documents` skill,
 at `skills/index4ai-add-documents/references/errors.md`.

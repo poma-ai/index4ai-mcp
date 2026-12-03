@@ -100,7 +100,7 @@ When the API reports the outcome, `index4ai_ingest_sync`, `index4ai_ingest_resum
 
 ### Errors
 
-On error the MCP result has `isError: true`, a prose `error`, and a stable `code` (`missing_token`, `invalid_input`, `auth_expired`, `payment_required`, `project_protected`, `forbidden`, `too_many_jobs`, `upstream_error`, `transport_error`, `parse_error`, `job_failed`, `stream_error`). Retry only when `retryable` is true, after `retry_after_seconds`.
+On error the MCP result has `isError: true`, a prose `error`, and a stable `code` (`missing_token`, `invalid_input`, `auth_expired`, `payment_required` (credits exhausted, subscription ended, or an unrecognised billing refusal), `storage_cap_exceeded`, `orga_subscription_required`, `project_protected`, `forbidden`, `too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, `upstream_error`, `transport_error`, `parse_error`, `job_failed`, `stream_error`). Retry only when `retryable` is true, after `retry_after_seconds`. Refusals are classified by the API's `reason`, not the status code: a storage or file cap (402) is not a credit shortfall, and a fair-use ingest pause (429) is not job capacity. A throttled search whose `retry_after_seconds` is 10 or less is retried inside the tool (up to twice, waiting exactly that long). A longer hint is returned at once as `fair_use_search_throttled` with the full delay.
 
 ## Large uploads: `POST /ingest-upload`
 
