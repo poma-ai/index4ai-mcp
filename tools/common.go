@@ -570,7 +570,7 @@ func ingestUnavailable(statusCode int, body []byte, operation string) (GrillErro
 	}
 	return GrillError{
 		Error: fmt.Sprintf("%s: temporarily unavailable (HTTP 503). The request was not accepted or its outcome is unknown. This is transient: "+
-			"check index4ai_docs_list before re-submitting (a refused ingest has no job_id), then retry after ~%ds. Re-ingesting the same file is safe: identical content is deduplicated (a dedup hit can still use conversion credits).",
+			"the document may already be indexed if the response was lost after acceptance. Check the ORIGINAL project with the same credentials via index4ai_docs_list (a refused ingest has no job_id); if you can confirm a matching document there, use it and do not ingest again. Only if it is absent, or you cannot tell, retry after the full ~%ds. Re-ingesting is safe because identical content is deduplicated, but a dedup hit can still use conversion credits.",
 			operation, retry),
 		Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, http.StatusServiceUnavailable), RetryAfterSeconds: retry,
 	}, true

@@ -21,10 +21,10 @@ Retry the identical call after `retry_after_seconds` (default to ~30s if absent)
 |---|---|---|
 | `too_many_jobs` | Account is at its concurrent-job ceiling. The document was **not** ingested. | Wait, retry the same call, and hold off on new ingests until running jobs finish. |
 | `fair_use_ingest_stopped` | Ingest is paused by fair use. The document was **not** ingested. This is not job capacity: polling `index4ai_jobs_status` does not help. Search still works. | Tell the user. Retry the same ingest no sooner than `retry_after_seconds` (it can be long: it clears when the fair-use level recovers, at the latest at the next period refill). A job admitted earlier can fail with `429` and `fair use: ingest paused`: re-ingest later. |
-| `fair_use_search_throttled` | Search pace of the account's fair-use level exceeded. The tool already retried; this is a throttle, not a failure. | Tell the user it was throttled, wait `retry_after_seconds`, retry the same search. |
+| `fair_use_search_throttled` | Search pace of the account's fair-use level exceeded. This is a throttle, not a failure. The tool retries inline only when `retry_after_seconds` is 10 or less; otherwise it returns the throttle at once. | Tell the user it was throttled, wait `retry_after_seconds`, retry the same search. |
 | `transport_error` | Network failure reaching the API. | Retry with backoff. |
 | `stream_error` | The status (SSE) stream dropped mid-job. | The job may still be running — prefer `index4ai_ingest_resume` with the known `job_id` over re-uploading. |
-| `upstream_error` | An unexpected answer from the index4.ai API: 5xx, or a 429 with an unrecognised reason. An ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check `index4ai_docs_list` first (re-ingesting the same file is safe, it dedups, though a dedup hit can still use conversion credits). | `retryable` is authoritative: retry with backoff only when it is true (5xx, unrecognised 429, 503). Any other 4xx `upstream_error` is terminal. |
+| `upstream_error` | An unexpected answer from the index4.ai API: 5xx, or a 429 with an unrecognised reason. An ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check the original project with the same credentials via `index4ai_docs_list` first and use a matching document if there is one (re-ingesting is safe, it dedups, though a dedup hit can still use conversion credits). | `retryable` is authoritative: retry with backoff only when it is true (5xx, unrecognised 429, 503). Any other 4xx `upstream_error` is terminal. |
 
 ## Terminal
 
