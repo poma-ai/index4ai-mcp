@@ -24,7 +24,7 @@ Retry the identical call after `retry_after_seconds` (default to ~30s if absent)
 | `fair_use_search_throttled` | Search pace of the account's fair-use level exceeded. The tool already retried; this is a throttle, not a failure. | Tell the user it was throttled, wait `retry_after_seconds`, retry the same search. |
 | `transport_error` | Network failure reaching the API. | Retry with backoff. |
 | `stream_error` | The status (SSE) stream dropped mid-job. | The job may still be running — prefer `index4ai_ingest_resume` with the known `job_id` over re-uploading. |
-| `upstream_error` | An unexpected answer from the index4.ai API: 5xx, or a 429 with an unrecognised reason. An ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check `index4ai_docs_list` first (re-ingesting the same file is safe, it dedups). | `retryable` is authoritative: retry with backoff only when it is true (5xx, unrecognised 429, 503). Any other 4xx `upstream_error` is terminal. |
+| `upstream_error` | An unexpected answer from the index4.ai API: 5xx, or a 429 with an unrecognised reason. An ingest 503 carries `retry_after_seconds`; its outcome is unknown, so check `index4ai_docs_list` first (re-ingesting the same file is safe, it dedups, though a dedup hit can still use conversion credits). | `retryable` is authoritative: retry with backoff only when it is true (5xx, unrecognised 429, 503). Any other 4xx `upstream_error` is terminal. |
 
 ## Terminal
 
@@ -34,7 +34,7 @@ Do not retry. Fix the cause or abort and tell the user.
 |---|---|---|
 | `missing_token` | No credential on the request. | Authorize the server (OAuth via the client's MCP settings), set an `x-api-key` / `Authorization: Bearer` header in the MCP client config, or pass `token` on the call. |
 | `auth_expired` | Credential rejected or expired. | Re-authenticate, or generate a new key in the index4.ai console (the URL is in the error message). Say explicitly which key was rejected and which one is needed. |
-| `payment_required` | Credits are exhausted or the payer's subscription ended (HTTP 402, `quota_exceeded`), or an unrecognised billing refusal: read the message. | Check the payer's credits and subscription in the index4.ai console (the URL is in the error message): add credits, renew, or change plan. |
+| `payment_required` | Credits are exhausted or the payer's subscription ended (HTTP 402, `quota_exceeded`), or an unrecognised billing refusal: read the message. | Check the payer's subscription first and renew it if it ended. Add credits only if an active plan uses credits and the balance is exhausted. The console URL is in the error message. |
 | `storage_cap_exceeded` | The plan's storage or file allowance is reached, or no subscription covers the project (HTTP 402). Credits do not help. | Delete documents you no longer need, move to a larger plan, or subscribe if no subscription covers the project. |
 | `orga_subscription_required` | The organisation that owns the project has no subscription of its own (HTTP 402). Credits do not help. | An organisation admin needs to subscribe the organisation. |
 | `forbidden` | Credential is valid but not authorized for this project or action. | Check the project with `index4ai_projects`; the key may be scoped to a different one. |

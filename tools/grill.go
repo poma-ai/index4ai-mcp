@@ -1105,10 +1105,11 @@ func GrillJobsStatus(ctx context.Context, _ *mcp.CallToolRequest, input GrillJob
 			}
 			terminal := s.IsTerminal || isTerminalGrillStatus(s.Status)
 			res := GrillJobStatusResult{JobID: id, Status: s.Status, IsTerminal: terminal, Grill: s.Grill, GrillError: GrillError{Error: s.Error}}
-			if res.Error == "" && s.Detail != "" && res.Status == "failed" {
-				res.Error = s.Detail
-			}
 			if jobFairUsePaused(s) {
+				// detail only detects the pause; its text is never echoed.
+				if res.Error == "" {
+					res.Error = "fair use: ingest paused"
+				}
 				res.Error += fairUseJobHint
 			}
 			if res.Status == "failed" || res.Error != "" {

@@ -39,7 +39,7 @@ func TestConsoleURLInUserMessages(t *testing.T) {
 			// Exact text around the URL: every verb is %s, so a swapped Sprintf
 			// argument would still contain the URL somewhere and go vet can't see it.
 			around := map[string]string{
-				"402":           "credits and subscription at " + tt.want,
+				"402":           "subscription at " + tt.want,
 				"401":           "Generate a valid API key at " + tt.want + " and set it",
 				"403 protected": "Generate one at " + tt.want + " in the project settings",
 				"explain":       "Get API key from " + tt.want + "\n",

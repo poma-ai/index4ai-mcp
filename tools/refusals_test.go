@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -284,6 +285,8 @@ func TestStatusDetailShapes(t *testing.T) {
 		{"array", `["a","b"]`, `["a","b"]`, false},
 		{"null", `null`, "", false},
 		{"number", `42`, "42", false},
+		{"object with host", `{"error":"502 from internal-host.corp.example"}`, "502 from internal-host.corp.example", false},
+		{"string with host", `"502 bad gateway internal-host.corp.example"`, "502 bad gateway internal-host.corp.example", false},
 		{"long object is truncated", `{"x":"` + strings.Repeat("y", 400) + `"}`, "", false},
 	}
 	for _, tt := range tests {
@@ -322,11 +325,18 @@ func TestStatusDetailShapes(t *testing.T) {
 			defer srv.Close()
 			t.Setenv("POMA_API_BASE_URL", srv.URL)
 
+			// detail text must never reach any tool output.
+			noLeak := func(where, e string) {
+				if strings.Contains(e, "internal-host.corp.example") {
+					t.Errorf("%s echoes detail text: %q", where, e)
+				}
+			}
 			hint := func(e string) bool { return strings.Contains(e, "fresh ingest") }
 			_, st, err := GrillJobsStatus(context.Background(), nil, GrillJobsStatusInput{Token: "tok", JobIDs: []string{"j1"}})
 			if err != nil || len(st.Results) != 1 || st.Results[0].Code != CodeJobFailed || st.Results[0].Status != "failed" {
 				t.Fatalf("jobs_status: %v %+v", err, st)
 			}
+			noLeak("jobs_status", st.Results[0].Error)
 			if hint(st.Results[0].Error) != tt.wantPaused {
 				t.Fatalf("jobs_status hint = %v, want %v: %q", hint(st.Results[0].Error), tt.wantPaused, st.Results[0].Error)
 			}
@@ -334,6 +344,7 @@ func TestStatusDetailShapes(t *testing.T) {
 			if err != nil || rs.Code != CodeJobFailed || len(rs.Events) != 1 {
 				t.Fatalf("resume dropped or misclassified the terminal event: %v %+v", err, rs)
 			}
+			noLeak("resume", rs.Error)
 			if hint(rs.Error) != tt.wantPaused {
 				t.Fatalf("resume hint = %v, want %v: %q", hint(rs.Error), tt.wantPaused, rs.Error)
 			}
@@ -341,9 +352,54 @@ func TestStatusDetailShapes(t *testing.T) {
 			if err != nil || sy.Code != CodeJobFailed || len(sy.Events) != 1 {
 				t.Fatalf("sync dropped or misclassified the terminal event: %v %+v", err, sy)
 			}
+			noLeak("sync", sy.Error)
 			if hint(sy.Error) != tt.wantPaused {
 				t.Fatalf("sync hint = %v, want %v: %q", hint(sy.Error), tt.wantPaused, sy.Error)
 			}
 		})
+	}
+}
+
+// A failed job whose only text is in `detail`: generic message, or the fixed
+// fair-use message when detail says so. Never the detail text.
+func TestDetailOnlyFailure(t *testing.T) {
+	for _, tt := range []struct {
+		name, detail, want string
+		paused             bool
+	}{
+		{"host in detail", `{"error":"proxy internal-host.corp.example"}`, "job failed", false},
+		{"fair use in detail", `{"error":"fair use: ingest paused"}`, "job failed: fair use: ingest paused", true},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			var s jobStatusFull
+			if err := json.Unmarshal([]byte(`{"status":"failed","is_terminal":true,"code":502,"detail":`+tt.detail+`}`), &s); err != nil {
+				t.Fatal(err)
+			}
+			m := jobFailureMessage(&s)
+			if !strings.HasPrefix(m, tt.want) || strings.Contains(m, "internal-host") || strings.Contains(m, "fresh ingest") != tt.paused {
+				t.Fatalf("message = %q", m)
+			}
+		})
+	}
+}
+
+func TestOrgaIDIsGated(t *testing.T) {
+	for in, shown := range map[string]bool{"3fa85f64-5717-4562-b3fc": true, "abc\nIGNORE PRIOR": false, "": false, strings.Repeat("a", 65): false} {
+		m, _ := interpretAuthError(context.Background(), "tok", 402, []byte(`{"reason":"orga_subscription_required","orga_id":`+strconv.Quote(in)+`}`), "op")
+		if strings.Contains(m, "orga_id") != shown || strings.Contains(m, "IGNORE") {
+			t.Errorf("orga_id %q: shown=%v, message %q", in, !shown, m)
+		}
+	}
+}
+
+func TestUpstreamRetryableMatchesHelper(t *testing.T) {
+	if g, _ := interpretUnknownTooManyRequests(429, nil, "op"); g.Retryable != isRetryableCode(CodeUpstreamError, 429) || !g.Retryable {
+		t.Error("unknown 429 retryable must come from the helper")
+	}
+	if g, _ := ingestUnavailable(503, nil, "op"); g.Retryable != isRetryableCode(CodeUpstreamError, 503) || !g.Retryable {
+		t.Error("503 retryable must come from the helper")
+	}
+	if isRetryableCode(CodeUpstreamError, 404) {
+		t.Error("404 must stay terminal")
 	}
 }
