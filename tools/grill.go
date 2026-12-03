@@ -30,25 +30,25 @@ var projectIDSchema = &jsonschema.Schema{
 // branch on `code` instead of string-matching the prose `error`.
 var errorCodeSchema = &jsonschema.Schema{
 	Type:        "string",
-	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required, project_protected, forbidden, too_many_jobs, upstream_error, transport_error, parse_error, job_failed, stream_error. Branch on this — never on the prose error string.",
+	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required (credits exhausted), storage_cap_exceeded (storage or file allowance reached), orga_subscription_required, project_protected, forbidden, too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, upstream_error, transport_error, parse_error, job_failed, stream_error. Branch on this — never on the prose error string.",
 }
 
 // retryableSchema documents the retryable boolean shared across output schemas.
 var retryableSchema = &jsonschema.Schema{
 	Type:        "boolean",
-	Description: "True only for transient errors safe to retry: too_many_jobs, transport_error, stream_error, and 5xx upstream_error. When true, wait retry_after_seconds (if present) then retry the SAME call. Every other code is terminal — do NOT retry; fix the cause or abort.",
+	Description: "True only for transient errors safe to retry: too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, transport_error, stream_error, and 5xx upstream_error. When true, wait retry_after_seconds (if present) then retry the SAME call. Every other code is terminal — do NOT retry; fix the cause or abort.",
 }
 
 // retryAfterSchema documents the retry_after_seconds hint shared across output schemas.
 var retryAfterSchema = &jsonschema.Schema{
 	Type:        "integer",
-	Description: "Suggested seconds to wait before retrying when retryable is true (set for too_many_jobs backpressure).",
+	Description: "Suggested seconds to wait before retrying when retryable is true (set for too_many_jobs, fair_use_* and 503 refusals).",
 }
 
 // errorHandlingGuidance is appended to every error-returning tool's description
 // so the calling LLM branches on the machine-readable `code`/`retryable` fields
 // rather than string-matching the prose `error`.
-const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, transient `transport_error`/`stream_error`/5xx `upstream_error`) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`) must NOT be retried — fix the cause or abort."
+const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`/5xx `upstream_error`) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted; `storage_cap_exceeded` means delete documents or use a larger plan (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` was already retried and is a throttle, not a failure."
 
 var grillIngestInputSchema = &jsonschema.Schema{
 	Type: "object",
@@ -210,6 +210,9 @@ func grillIngestWithWait(ctx context.Context, req *mcp.CallToolRequest, input Gr
 			msg := "job failed"
 			if last.Error != "" {
 				msg = "job failed: " + last.Error
+				if strings.Contains(last.Error, "fair use: ingest paused") {
+					msg += " (ingest is paused by fair use, not a job-capacity problem: tell the user and re-ingest later, polling jobs does not help)"
+				}
 			}
 			slog.Error("index4ai ingest job failed", "job_id", jobID)
 			return errResult(), GrillIngestOutput{JobID: jobID, Events: events, GrillError: errOut(CodeJobFailed, "%s", msg)}, nil
@@ -250,8 +253,17 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 	if authErr, authCode := interpretAuthError(ctx, input.Token, st, body, "index4.ai ingest"); authErr != "" {
 		return "", errOut(authCode, "%s", authErr)
 	}
+	if ge, ok := interpretFairUse(st, body, "index4.ai ingest"); ok {
+		return "", ge
+	}
 	if throttle, retryAfter, ok := interpretTooManyJobs(st, body); ok {
 		return "", GrillError{Error: throttle, Code: CodeTooManyJobs, Retryable: isRetryableCode(CodeTooManyJobs, 0), RetryAfterSeconds: retryAfter}
+	}
+	if ge, ok := interpretUnknownTooManyRequests(st, body, "index4.ai ingest"); ok {
+		return "", ge
+	}
+	if ge, ok := ingestUnavailable(st, body, "index4.ai ingest"); ok {
+		return "", ge
 	}
 	if conflict, ok := interpretProjectConflict(st, body, "index4.ai ingest"); ok {
 		return "", errOut(CodeInvalidInput, "%s", conflict)
@@ -331,6 +343,9 @@ func GrillIngestResume(ctx context.Context, req *mcp.CallToolRequest, input Gril
 			msg := "job failed"
 			if last.Error != "" {
 				msg = "job failed: " + last.Error
+				if strings.Contains(last.Error, "fair use: ingest paused") {
+					msg += " (ingest is paused by fair use, not a job-capacity problem: tell the user and re-ingest later, polling jobs does not help)"
+				}
 			}
 			slog.Error("index4ai ingest resume job failed", "job_id", input.JobID)
 			return errResult(), GrillIngestOutput{JobID: input.JobID, Events: events, GrillError: errOut(CodeJobFailed, "%s", msg)}, nil
@@ -454,24 +469,38 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 	var st int
 	var err error
 
-	// Route to searchInDoc when doc_filter is set, plain search otherwise.
-	if input.DocFilter != "" {
-		respBody, st, err = grillSearchInDoc(c, grillSearchInDocRequest{
-			Query:            input.Query,
-			DocFilter:        input.DocFilter,
-			ExcludeDocIDs:    input.ExcludeDocIDs,
-			AttributeFilters: input.AttributeFilters,
-			ReturnAssets:     input.ReturnAssets,
-			ReturnPageImages: input.ReturnPageImages,
-		}, projectID)
-	} else {
-		respBody, st, err = grillSearch(c, grillSearchRequest{
-			Query:            input.Query,
-			ExcludeDocIDs:    input.ExcludeDocIDs,
-			AttributeFilters: input.AttributeFilters,
-			ReturnAssets:     input.ReturnAssets,
-			ReturnPageImages: input.ReturnPageImages,
-		}, projectID)
+	// Route to searchInDoc when doc_filter is set, plain search otherwise. A
+	// fair-use throttle is retried (bounded, capped wait) before it is reported.
+	for attempt := 0; ; attempt++ {
+		if input.DocFilter != "" {
+			respBody, st, err = grillSearchInDoc(c, grillSearchInDocRequest{
+				Query:            input.Query,
+				DocFilter:        input.DocFilter,
+				ExcludeDocIDs:    input.ExcludeDocIDs,
+				AttributeFilters: input.AttributeFilters,
+				ReturnAssets:     input.ReturnAssets,
+				ReturnPageImages: input.ReturnPageImages,
+			}, projectID)
+		} else {
+			respBody, st, err = grillSearch(c, grillSearchRequest{
+				Query:            input.Query,
+				ExcludeDocIDs:    input.ExcludeDocIDs,
+				AttributeFilters: input.AttributeFilters,
+				ReturnAssets:     input.ReturnAssets,
+				ReturnPageImages: input.ReturnPageImages,
+			}, projectID)
+		}
+		if ge, ok := interpretFairUse(st, respBody, "index4.ai search"); err == nil && ok && attempt < searchThrottleRetries {
+			wait := time.Duration(ge.RetryAfterSeconds) * time.Second
+			if wait > searchThrottleMaxWait {
+				wait = searchThrottleMaxWait
+			}
+			slog.Info("index4ai search throttled, retrying", "attempt", attempt+1, "wait", wait)
+			if throttleSleep(ctx, wait) {
+				continue
+			}
+		}
+		break
 	}
 	if err != nil {
 		// Network/client error reaching the index4.ai API: transient, retryable.
@@ -479,6 +508,12 @@ func GrillSearch(ctx context.Context, _ *mcp.CallToolRequest, input GrillSearchI
 	}
 	if authErr, authCode := interpretAuthError(ctx, input.Token, st, respBody, "index4.ai search"); authErr != "" {
 		return errResult(), GrillSearchOutput{GrillError: errOut(authCode, "%s", authErr)}, nil
+	}
+	if ge, ok := interpretFairUse(st, respBody, "index4.ai search"); ok {
+		return errResult(), GrillSearchOutput{GrillError: ge}, nil
+	}
+	if ge, ok := interpretUnknownTooManyRequests(st, respBody, "index4.ai search"); ok {
+		return errResult(), GrillSearchOutput{GrillError: ge}, nil
 	}
 	if conflict, ok := interpretProjectConflict(st, respBody, "index4.ai search"); ok {
 		return errResult(), GrillSearchOutput{GrillError: errOut(CodeInvalidInput, "%s", conflict)}, nil

@@ -20,6 +20,8 @@ Retry the identical call after `retry_after_seconds` (default to ~30s if absent)
 | Code | Meaning | What to do |
 |---|---|---|
 | `too_many_jobs` | Account is at its concurrent-job ceiling. The document was **not** ingested. | Wait, retry the same call, and hold off on new ingests until running jobs finish. |
+| `fair_use_ingest_stopped` | Ingest is paused by fair use. The document was **not** ingested. This is not job capacity: polling `index4ai_jobs_status` does not help. Search still works. | Tell the user. Retry the same ingest no sooner than `retry_after_seconds` (it can be long: it clears when the fair-use level recovers, at the latest at the next period refill). A job admitted earlier can fail with `429` and `fair use: ingest paused`: re-ingest later. |
+| `fair_use_search_throttled` | Search pace of the account's fair-use level exceeded. The tool already retried; this is a throttle, not a failure. | Tell the user it was throttled, wait `retry_after_seconds`, retry the same search. |
 | `transport_error` | Network failure reaching the API. | Retry with backoff. |
 | `stream_error` | The status (SSE) stream dropped mid-job. | The job may still be running — prefer `index4ai_ingest_resume` with the known `job_id` over re-uploading. |
 | `upstream_error` | 5xx from the index4.ai API. | Retry with backoff. A 4xx `upstream_error` is terminal. |
@@ -32,7 +34,9 @@ Do not retry. Fix the cause or abort and tell the user.
 |---|---|---|
 | `missing_token` | No credential on the request. | Authorize the server (OAuth via the client's MCP settings), set an `x-api-key` / `Authorization: Bearer` header in the MCP client config, or pass `token` on the call. |
 | `auth_expired` | Credential rejected or expired. | Re-authenticate, or generate a new key in the index4.ai console (the URL is in the error message). Say explicitly which key was rejected and which one is needed. |
-| `payment_required` | Plan limit hit. | Upgrade in the index4.ai console (the URL is in the error message). |
+| `payment_required` | Credits are exhausted (HTTP 402, `quota_exceeded`). | Add credits or change plan in the index4.ai console (the URL is in the error message). |
+| `storage_cap_exceeded` | The plan's storage or file allowance is reached, or no subscription covers the project (HTTP 402). Credits do not help. | Delete documents you no longer need, or move to a larger plan. |
+| `orga_subscription_required` | The organisation that owns the project has no subscription of its own (HTTP 402). Credits do not help. | An organisation admin needs to subscribe the organisation. |
 | `forbidden` | Credential is valid but not authorized for this project or action. | Check the project with `index4ai_projects`; the key may be scoped to a different one. |
 | `project_protected` | The target project blocks this operation. | Choose another project or lift the protection in the console. |
 | `invalid_input` | Bad arguments — e.g. zero or both of `file_base64`/`url`, a payload over `GRILL_INGEST_MAX_BYTES`, or a `project_id` that differs from the project the project API key is bound to (API `409 project_id_conflict`). | Fix the arguments. Never retry unchanged. |

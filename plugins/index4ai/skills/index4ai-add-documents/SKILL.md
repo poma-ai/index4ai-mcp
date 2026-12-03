@@ -116,6 +116,9 @@ them one at a time and check `index4ai_jobs_status` before sending more.
 `quota_exceed: true` and were not ingested: wait for running jobs, then resubmit only those.
 Set `concurrency` to 1 on free-tier accounts.
 
+`code: "fair_use_ingest_stopped"` is a different pause: ingest is stopped by fair use, not by job
+capacity, so waiting on running jobs does not help. Tell the user and retry later.
+
 ## Errors
 
 Every error carries a machine-readable `code`. Branch on the code, never on the prose
