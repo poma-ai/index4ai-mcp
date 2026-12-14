@@ -1,9 +1,16 @@
 package main
 
 import (
+	"bytes"
+	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
+
+	"github.com/modelcontextprotocol/go-sdk/mcp"
+	"github.com/poma-ai/index4ai-mcp/tools"
 )
 
 // TestCrossOriginProtection covers the header shapes real clients send. The
@@ -112,5 +119,60 @@ func TestLoggingMiddlewareFlushes(t *testing.T) {
 	})).ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "/", nil))
 	if !rec.Flushed {
 		t.Fatal("response was not flushed")
+	}
+}
+
+// tools/list must carry the cache hints.
+func TestToolsListIsCacheable(t *testing.T) {
+	ctx := context.Background()
+	server := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{SetCacheable: setCacheable})
+	tools.Register(server)
+	st, ct := mcp.NewInMemoryTransports()
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ss.Close()
+	session, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "0"}, nil).Connect(ctx, ct, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer session.Close()
+	res, err := session.ListTools(ctx, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.TTLMs != 600000 || res.CacheScope != "private" {
+		t.Fatalf("tools/list ttlMs=%d cacheScope=%q, want 600000 private", res.TTLMs, res.CacheScope)
+	}
+}
+
+func TestLoggingMiddlewareRecordsMcpHeaders(t *testing.T) {
+	var buf bytes.Buffer
+	prev := slog.Default()
+	slog.SetDefault(slog.New(slog.NewTextHandler(&buf, nil)))
+	defer slog.SetDefault(prev)
+
+	h := loggingMiddleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Mcp-Method", "tools/call")
+	req.Header.Set("Mcp-Name", "index4ai_search")
+	h.ServeHTTP(httptest.NewRecorder(), req)
+
+	out := buf.String()
+	if !strings.Contains(out, "mcp_method=tools/call") || !strings.Contains(out, "mcp_name=index4ai_search") {
+		t.Fatalf("log line missing MCP headers: %s", out)
+	}
+}
+
+func TestHeaderForLogBoundsLengthAndUTF8(t *testing.T) {
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Mcp-Name", strings.Repeat("a", 500))
+	if got := headerForLog(req, "Mcp-Name"); len(got) != 128 {
+		t.Fatalf("len=%d, want 128", len(got))
+	}
+	req.Header.Set("Mcp-Name", "ok\xff")
+	if got := headerForLog(req, "Mcp-Name"); got != "ok?" {
+		t.Fatalf("got %q", got)
 	}
 }

@@ -49,6 +49,10 @@ func loggingMiddleware(next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"remote", r.RemoteAddr,
 			"status", rw.status,
+			// SEP-2243: 2026-07-28 clients send these on every POST, so the tool name is
+			// loggable without parsing the body. Empty for older clients.
+			"mcp_method", headerForLog(r, "Mcp-Method"),
+			"mcp_name", headerForLog(r, "Mcp-Name"),
 		)
 	})
 }
@@ -70,6 +74,33 @@ func (rw *responseWriter) WriteHeader(code int) {
 // OAuth dialog hangs after login), and progress notifications arrive only with the result.
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
 
+// headerForLog bounds a client-controlled header before it is logged. slog's text
+// handler already quotes control characters and invalid UTF-8; the cap stops a
+// caller inflating log volume. The values are hints for correlation, not identity.
+func headerForLog(r *http.Request, name string) string {
+	const max = 128
+	v := r.Header.Get(name)
+	if len(v) > max {
+		v = v[:max]
+	}
+	return strings.ToValidUTF8(v, "?")
+}
+
+// toolListTTL is how long clients may cache tools/list. The tool set changes only
+// with a deploy, so a short TTL bounds how long a rollout stays invisible. The scope
+// is "private" because requests are authenticated per caller and the server is
+// multi-tenant: a shared intermediary cache gains nothing and could only do harm.
+// Only tools/list is touched; any other result keeps the SDK default.
+const toolListTTL = 10 * time.Minute
+
+func setCacheable(_ context.Context, req mcp.Request, c *mcp.Cacheable) {
+	if _, ok := req.GetParams().(*mcp.ListToolsParams); !ok {
+		return
+	}
+	c.TTLMs = int(toolListTTL / time.Millisecond)
+	c.CacheScope = "private"
+}
+
 func main() {
 	flag.Parse()
 
@@ -78,7 +109,7 @@ func main() {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "index4ai-mcp",
 		Version: version,
-	}, nil)
+	}, &mcp.ServerOptions{SetCacheable: setCacheable})
 	tools.Register(server)
 
 	runHttpMcpServer(server)
