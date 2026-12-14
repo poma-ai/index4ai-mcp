@@ -49,6 +49,10 @@ func loggingMiddleware(next http.Handler) http.Handler {
 			"path", r.URL.Path,
 			"remote", r.RemoteAddr,
 			"status", rw.status,
+			// SEP-2243: 2026-07-28 clients send these on every POST, so the tool name is
+			// loggable without parsing the body. Empty for older clients.
+			"mcp_method", r.Header.Get("Mcp-Method"),
+			"mcp_name", r.Header.Get("Mcp-Name"),
 		)
 	})
 }
@@ -70,6 +74,17 @@ func (rw *responseWriter) WriteHeader(code int) {
 // OAuth dialog hangs after login), and progress notifications arrive only with the result.
 func (rw *responseWriter) Unwrap() http.ResponseWriter { return rw.ResponseWriter }
 
+// toolListTTL is how long clients may cache tools/list and server/discover. The tool
+// set only changes with a deploy, and descriptions never vary per caller, so the
+// result is safe for shared caches. The server registers tools only (no prompts or
+// resources), so every cacheable result is one of those two.
+const toolListTTL = time.Hour
+
+func setCacheable(_ context.Context, _ mcp.Request, c *mcp.Cacheable) {
+	c.TTLMs = int(toolListTTL / time.Millisecond)
+	c.CacheScope = "public"
+}
+
 func main() {
 	flag.Parse()
 
@@ -78,7 +93,7 @@ func main() {
 	server := mcp.NewServer(&mcp.Implementation{
 		Name:    "index4ai-mcp",
 		Version: version,
-	}, nil)
+	}, &mcp.ServerOptions{SetCacheable: setCacheable})
 	tools.Register(server)
 
 	runHttpMcpServer(server)
