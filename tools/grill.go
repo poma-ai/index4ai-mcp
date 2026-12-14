@@ -30,7 +30,7 @@ var projectIDSchema = &jsonschema.Schema{
 // branch on `code` instead of string-matching the prose `error`.
 var errorCodeSchema = &jsonschema.Schema{
 	Type:        "string",
-	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required (credits exhausted, subscription ended, or an unrecognised billing refusal), storage_cap_exceeded (storage or file allowance reached), orga_subscription_required, project_protected, forbidden, too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, upstream_error, transport_error, parse_error, job_failed, stream_error. Branch on this — never on the prose error string.",
+	Description: "Stable machine-readable error classification, present only on errors. One of: missing_token, invalid_input, auth_expired, payment_required (credits exhausted, subscription ended, or an unrecognised billing refusal), storage_cap_exceeded (storage or file allowance reached), orga_subscription_required, project_protected, forbidden, too_many_jobs, fair_use_ingest_stopped, fair_use_search_throttled, upstream_error, transport_error, parse_error, job_failed, stream_error, upload_incomplete (the upload_id has no complete object yet), upload_size_mismatch, upload_unsupported (signed uploads are not available here: use url or POST /ingest-upload). Branch on this — never on the prose error string.",
 }
 
 // retryableSchema documents the retryable boolean shared across output schemas.
@@ -48,22 +48,26 @@ var retryAfterSchema = &jsonschema.Schema{
 // errorHandlingGuidance is appended to every error-returning tool's description
 // so the calling LLM branches on the machine-readable `code`/`retryable` fields
 // rather than string-matching the prose `error`.
-const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`, retryable `upstream_error` such as 5xx or an unrecognised 429) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted or the project payer's subscription ended, or an unrecognised billing refusal (read the message); `storage_cap_exceeded` means delete documents, use a larger plan, or subscribe if no subscription covers the project (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` is a throttle, not a failure: the tool retries inline only when `retry_after_seconds` is 10 or less, otherwise it returns the throttle at once and you retry after `retry_after_seconds`."
+const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`, retryable `upstream_error` such as 5xx or an unrecognised 429) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`, `upload_size_mismatch`, `upload_unsupported`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted or the project payer's subscription ended, or an unrecognised billing refusal (read the message); `storage_cap_exceeded` means delete documents, use a larger plan, or subscribe if no subscription covers the project (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` is a throttle, not a failure: the tool retries inline only when `retry_after_seconds` is 10 or less, otherwise it returns the throttle at once and you retry after `retry_after_seconds`."
 
 var grillIngestInputSchema = &jsonschema.Schema{
 	Type: "object",
 	Properties: map[string]*jsonschema.Schema{
 		"file_base64": {
 			Type:        "string",
-			Description: "Standard base64 of the file bytes. Use for small files (the MCP request body is capped, ~12 MiB of file by default). Mutually exclusive with url.",
+			Description: "Standard base64 of the file bytes. Use for small files only (the MCP request body is capped, ~12 MiB of file by default, and the bytes pass through the model context). Mutually exclusive with url and upload_id.",
 		},
 		"url": {
 			Type:        "string",
 			Description: ingestURLDescription,
 		},
+		"upload_id": {
+			Type:        "string",
+			Description: uploadIDDescription,
+		},
 		"filename": {
 			Type:        "string",
-			Description: "Original basename (e.g. report.pdf). Optional; inferred from content when possible.",
+			Description: "Original basename (e.g. report.pdf). Optional; inferred from content when possible. Ignored with upload_id (the name given to index4ai_upload_url is used).",
 		},
 		"labels": {
 			Type:                 "object",
@@ -80,7 +84,9 @@ var grillIngestInputSchema = &jsonschema.Schema{
 	},
 }
 
-const ingestURLDescription = "Remote URL for the index4.ai server to fetch and ingest. Mutually exclusive with file_base64. The MCP does not download it: the server fetches the URL. Preferred for large files."
+const ingestURLDescription = "Remote URL for the index4.ai server to fetch and ingest. Mutually exclusive with file_base64 and upload_id. The MCP does not download it: the server fetches the URL. Preferred for large files that are already hosted."
+
+const uploadIDDescription = "upload_id returned by index4ai_upload_url, after the file was PUT to the signed URL it returned. Starts ingestion of that uploaded file; the bytes never pass through the model or this server. Use for large local files. Mutually exclusive with url and file_base64."
 
 // grillOutcomeSchema describes the optional `grill` object the gateway attaches
 // to a job status. Omitted when the gateway did not send it.
@@ -119,7 +125,7 @@ var grillIngestTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  "Ingest a file into index4.ai (context engine). Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id. Once done, doc_id equals job_id for index4ai_search, except when index4ai_jobs_status reports a `grill` object for the job, in which case grill.doc_id is the document to filter on (it differs from job_id on a dedup hit). The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees rather than retrying in a tight loop. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown (the document may already be indexed if the response was lost after acceptance): check the ORIGINAL project with the same credentials via index4ai_docs_list, and if you can confirm a matching document there use it and do not ingest again; only if it is absent or you cannot tell, retry after the full retry_after_seconds (re-ingesting is safe because it dedups, but a dedup hit can still use conversion credits); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
+	Description:  "Ingest a file into index4.ai (context engine). Provide exactly one of file_base64 (small files only), url (the server fetches it; large files that are already hosted) or upload_id (a file uploaded through index4ai_upload_url; large local files). Returns job_id. Once done, doc_id equals job_id for index4ai_search, except when index4ai_jobs_status reports a `grill` object for the job, in which case grill.doc_id is the document to filter on (it differs from job_id on a dedup hit). The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees rather than retrying in a tight loop. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown (the document may already be indexed if the response was lost after acceptance): check the ORIGINAL project with the same credentials via index4ai_docs_list, and if you can confirm a matching document there use it and do not ingest again; only if it is absent or you cannot tell, retry after the full retry_after_seconds (re-ingesting is safe because it dedups, but a dedup hit can still use conversion credits); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
 	InputSchema:  grillIngestInputSchema,
 	OutputSchema: grillIngestOutputSchema,
 }
@@ -131,7 +137,7 @@ var grillIngestSyncTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  "Ingest a file into index4.ai; waits until terminal state. Provide exactly one of file_base64 (small files) or url (the server fetches it; use for large files). Returns job_id and status events. When the final status carries a `grill` object, ALWAYS use grill.doc_id as doc_filter rather than job_id: the two differ on a dedup hit. grill.deduplicated=true means the same file bytes were already indexed under the same conversion build, so nothing new was stored; grill.replaced_doc_ids lists documents evicted in favour of this job. The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown (the document may already be indexed if the response was lost after acceptance): check the ORIGINAL project with the same credentials via index4ai_docs_list, and if you can confirm a matching document there use it and do not ingest again; only if it is absent or you cannot tell, retry after the full retry_after_seconds (re-ingesting is safe because it dedups, but a dedup hit can still use conversion credits); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
+	Description:  "Ingest a file into index4.ai; waits until terminal state. Provide exactly one of file_base64 (small files only), url (the server fetches it; large files that are already hosted) or upload_id (a file uploaded through index4ai_upload_url; large local files). Returns job_id and status events. When the final status carries a `grill` object, ALWAYS use grill.doc_id as doc_filter rather than job_id: the two differ on a dedup hit. grill.deduplicated=true means the same file bytes were already indexed under the same conversion build, so nothing new was stored; grill.replaced_doc_ids lists documents evicted in favour of this job. The response includes a `scope` object identifying which project the document was ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Backpressure: if code is too_many_jobs (account at concurrent-job capacity, retryable=true), the document was NOT ingested; wait retry_after_seconds and retry the SAME call, and pause new ingests until capacity frees. If code is fair_use_ingest_stopped (retryable=true), ingest is paused by fair use, not job capacity: the document was NOT ingested, tell the user and retry the same call no sooner than retry_after_seconds. If code is upstream_error with retryable=true, read the error text: when it says HTTP 503 the outcome is unknown (the document may already be indexed if the response was lost after acceptance): check the ORIGINAL project with the same credentials via index4ai_docs_list, and if you can confirm a matching document there use it and do not ingest again; only if it is absent or you cannot tell, retry after the full retry_after_seconds (re-ingesting is safe because it dedups, but a dedup hit can still use conversion credits); when it says HTTP 429 (an unrecognised reason) the document was NOT ingested: wait retry_after_seconds and retry the same call." + attributesReuseGuidance + errorHandlingGuidance,
 	InputSchema:  grillIngestInputSchema,
 	OutputSchema: grillIngestOutputSchema,
 }
@@ -139,6 +145,7 @@ var grillIngestSyncTool = &mcp.Tool{
 type GrillIngestInput struct {
 	FileBase64 string            `json:"file_base64,omitempty"`
 	URL        string            `json:"url,omitempty"`
+	UploadID   string            `json:"upload_id,omitempty"`
 	Filename   string            `json:"filename,omitempty"`
 	Labels     map[string]string `json:"labels,omitempty"`
 	// Attributes / AttributeSchema stay raw so numbers survive exactly;
@@ -216,22 +223,37 @@ func grillIngestWithWait(ctx context.Context, req *mcp.CallToolRequest, input Gr
 	return nil, GrillIngestOutput{JobID: jobID, Events: events, Grill: lastGrillOutcome(events), Scope: scope}, nil
 }
 
-// submitIngest uploads one document (url or file_base64) and returns its job_id,
+// submitIngest starts one document (upload_id, url or file_base64) and returns its job_id,
 // or a classified GrillError (Error != "") when nothing was ingested. Shared by
 // index4ai_ingest, index4ai_ingest_sync and index4ai_ingest_batch.
 func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput, projectID string, meta ingestHeaders) (string, GrillError) {
 	var body []byte
 	var st int
 	var err error
-	if input.URL != "" {
+	sources := 0
+	for _, set := range []bool{input.URL != "", input.FileBase64 != "", input.UploadID != ""} {
+		if set {
+			sources++
+		}
+	}
+	if sources > 1 {
+		return "", errOut(CodeInvalidInput, "provide only one of url, file_base64 or upload_id")
+	}
+	switch {
+	case input.UploadID != "":
+		// Signed-upload ingest: the file is already in storage. The upload_id is
+		// sent as a header, so it must be a plain identifier.
+		if !uploadIDRe.MatchString(input.UploadID) {
+			return "", errOut(CodeInvalidInput, "upload_id is not a valid upload id: use the value returned by index4ai_upload_url")
+		}
+		slog.Info("index4ai ingest", "upload_id", input.UploadID)
+		body, st, err = grillIngestUpload(c, input.UploadID, projectID, meta)
+	case input.URL != "":
 		// URL ingest: the server fetches the remote URL. Mutually exclusive with
 		// the file inputs.
-		if input.FileBase64 != "" {
-			return "", errOut(CodeInvalidInput, "provide only one of url or file_base64")
-		}
 		slog.Info("index4ai ingest", "url", input.URL)
 		body, st, err = grillIngestURL(c, input.URL, projectID, meta)
-	} else {
+	default:
 		data, filename, perr := resolveGrillIngestPayload(input)
 		if perr != nil {
 			// Payload build / arg validation failure — bad input, not transport.
@@ -252,6 +274,11 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 	}
 	if conflict, ok := interpretProjectConflict(st, body, "index4.ai ingest"); ok {
 		return "", errOut(CodeInvalidInput, "%s", conflict)
+	}
+	if input.UploadID != "" {
+		if ge, ok := interpretUploadClaimRefusal(st, body, "index4.ai ingest"); ok {
+			return "", ge
+		}
 	}
 	if st != http.StatusCreated {
 		return "", GrillError{Error: upstreamHTTPMessage("index4.ai ingest", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}

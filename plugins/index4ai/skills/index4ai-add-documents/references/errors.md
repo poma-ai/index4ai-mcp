@@ -39,7 +39,10 @@ Do not retry. Fix the cause or abort and tell the user.
 | `orga_subscription_required` | The organisation that owns the project has no subscription of its own (HTTP 402). Credits do not help. | An organisation admin needs to subscribe the organisation. |
 | `forbidden` | Credential is valid but not authorized for this project or action. | Check the project with `index4ai_projects`; the key may be scoped to a different one. |
 | `project_protected` | The target project blocks this operation. | Choose another project or lift the protection in the console. |
-| `invalid_input` | Bad arguments — e.g. zero or both of `file_base64`/`url`, a payload over `GRILL_INGEST_MAX_BYTES`, or a `project_id` that differs from the project the project API key is bound to (API `409 project_id_conflict`). | Fix the arguments. Never retry unchanged. |
+| `invalid_input` | Bad arguments — e.g. none or more than one of `file_base64`/`url`/`upload_id`, an unknown or expired `upload_id`, a payload over `GRILL_INGEST_MAX_BYTES`, or a `project_id` that differs from the project the project API key is bound to (API `409 project_id_conflict`). | Fix the arguments. Never retry unchanged. |
+| `upload_incomplete` | `upload_id` was given to an ingest tool, but no finished upload exists for it (HTTP 409). Nothing was ingested. | Finish the PUT to the signed URL (request a new one with `index4ai_upload_url` if it expired), then repeat the ingest call with the same `upload_id`. |
+| `upload_size_mismatch` | The uploaded file is larger than the `size_bytes` declared for it (HTTP 409). | Request a new upload with the exact `size_bytes` and upload again. |
+| `upload_unsupported` | The API does not offer signed uploads on this deployment. | Use `url` (a link the server can fetch) or `POST /ingest-upload` instead. |
 | `parse_error` | The API response could not be decoded. | Report it; likely a server-side or version-skew bug. |
 | `job_failed` | Ingestion ran and failed — usually an unsupported or corrupt file. | Report the message to the user. Re-uploading the same bytes will fail the same way. |
 

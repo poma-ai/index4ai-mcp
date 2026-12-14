@@ -45,6 +45,36 @@ func grillIngestURL(c *client.Client, remoteURL, projectID string, meta ingestHe
 	return c.Do(http.MethodPost, "/ingest", nil, headers)
 }
 
+// grillIngestUpload sends POST /ingest with an X-Upload-ID header and no body:
+// the file was already PUT to storage through a signed URL, and the API starts
+// the job against that object. Returns the same {job_id} shape as the others.
+func grillIngestUpload(c *client.Client, uploadID, projectID string, meta ingestHeaders) ([]byte, int, error) {
+	headers := map[string]string{
+		"X-Upload-ID": uploadID,
+	}
+	if projectID != "" {
+		headers["X-Project-ID"] = projectID
+	}
+	meta.apply(headers)
+	return c.Do(http.MethodPost, "/ingest", nil, headers)
+}
+
+// grillUploadURL sends POST /ingest/upload-url: asks the API for a short-lived
+// signed upload URL for one file.
+func grillUploadURL(c *client.Client, req grillUploadURLRequest, projectID string) ([]byte, int, error) {
+	if projectID == "" {
+		return c.DoJSON(http.MethodPost, "/ingest/upload-url", req)
+	}
+	return doJSONWithProjectID(c, http.MethodPost, "/ingest/upload-url", req, projectID)
+}
+
+// grillUploadURLRequest is the JSON body for POST /ingest/upload-url.
+type grillUploadURLRequest struct {
+	Filename    string `json:"filename"`
+	SizeBytes   int64  `json:"size_bytes"`
+	ContentType string `json:"content_type,omitempty"`
+}
+
 // grillSearch sends POST /search.
 func grillSearch(c *client.Client, req grillSearchRequest, projectID string) ([]byte, int, error) {
 	if projectID == "" {

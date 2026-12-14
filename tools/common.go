@@ -111,6 +111,9 @@ const (
 	CodeParseError               = "parse_error"
 	CodeJobFailed                = "job_failed"
 	CodeStreamError              = "stream_error"
+	CodeUploadIncomplete         = "upload_incomplete"
+	CodeUploadSizeMismatch       = "upload_size_mismatch"
+	CodeUploadUnsupported        = "upload_unsupported"
 )
 
 // GrillError is the shared, embeddable error envelope for every grill tool
