@@ -5,7 +5,7 @@ license: MPL-2.0
 compatibility: Requires the index4.ai MCP server from this plugin and an index4.ai account (OAuth, or an API key from the index4.ai console).
 metadata:
   author: poma-ai
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # Add documents to index4.ai
@@ -35,13 +35,16 @@ so you can tell the user the document is actually searchable rather than merely 
 ## Choosing the input
 
 The server is hosted, so it cannot read paths on the user's machine. Provide **exactly
-one** of `file_base64` or `url`.
+one** of `url`, `upload_id` or `file_base64`.
 
 - **`url`**: a remote document the index4.ai API fetches itself. The MCP server does not
   download it. Prefer this for anything large or already online.
+- **`upload_id`**: a large local file uploaded through `index4ai_upload_url` (below). The
+  bytes never pass through the model or the MCP server.
 - **`file_base64`** — the file bytes, standard base64. Small files only: the MCP request
-  body is capped (about 12 MiB of file by default), and base64 inflates memory on both ends.
-  For a large local file, see [Very large files](#very-large-files).
+  body is capped (about 12 MiB of file by default), the bytes pass through the model
+  context, and base64 inflates memory on both ends. For a large local file, see
+  [Very large files](#very-large-files).
 
 Optional on both: `filename` (basename shown in the UI; inferred from content when omitted),
 typed `attributes` / `attribute_schema` (next section), and `labels`.
@@ -111,7 +114,7 @@ concurrent-job ceiling and **the document was not ingested**. Wait
 pause any further ingests until capacity frees up. When ingesting several files with `index4ai_ingest`, submit
 them one at a time and check `index4ai_jobs_status` before sending more.
 
-`index4ai_ingest_batch` takes up to 50 `items` (each `url` or `file_base64`) and returns one
+`index4ai_ingest_batch` takes up to 50 `items` (each `url`, `upload_id` or `file_base64`) and returns one
 `job_id` or error per item in `results`. Items refused with `too_many_jobs` carry
 `quota_exceed: true` and were not ingested: wait for running jobs, then resubmit only those.
 Set `concurrency` to 1 on free-tier accounts.
@@ -157,7 +160,19 @@ User: "index https://example.com/contract.pdf and find the indemnification claus
 
 ## Very large files
 
-A large local file the agent cannot hand over as a URL can bypass the MCP message entirely:
+A large local file the agent cannot hand over as a URL can bypass the MCP message entirely.
+Try them in this order:
+
+1. **Signed upload (preferred).** Call `index4ai_upload_url` with `filename` and the exact
+   `size_bytes`. `PUT` the file to the returned `url` with exactly the returned `headers`
+   (the `curl` field is a ready command; replace `<path-to-file>`) before `expires_at`, then
+   call `index4ai_ingest` / `index4ai_ingest_sync` (or a batch item) with the `upload_id`.
+   The `url` is a credential: use it only for that PUT and do not show it to the user. This
+   needs a shell or an HTTP client that can PUT a local file. If `code` is
+   `upload_unsupported`, signed uploads are not available here: go to step 2. With
+   `upload_incomplete`, finish the PUT and repeat the ingest call with the same
+   `upload_id`. With `upload_size_mismatch`, request a new upload with the exact size.
+2. **Proxied upload.**
 
 - `POST https://mcp.index4.ai/ingest-upload` with the raw bytes (`?filename=report.pdf`) or
   a multipart field `file`, authenticated with the same `x-api-key` / `Authorization:
