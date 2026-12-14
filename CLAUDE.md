@@ -1,6 +1,6 @@
 # CLAUDE.md
 
-`index4ai-mcp` is a hosted [Model Context Protocol](https://modelcontextprotocol.io) server wrapping the index4.ai API (the retrieval product formerly called POMA Grill, now served on its own host and paths). It runs only as a streamable-HTTP server behind the gateway at `mcp.index4.ai` / `mcp-dev.index4.ai`. There is no stdio or local mode. Tools: `index4ai_ingest` (+ `_sync`, `_batch`, `_resume`), `index4ai_search`, `index4ai_jobs_status`, `index4ai_docs_list`, `index4ai_attributes`, `index4ai_projects`, `index4ai_explain`.
+`index4ai-mcp` is a hosted [Model Context Protocol](https://modelcontextprotocol.io) server wrapping the index4.ai API (the retrieval product formerly called POMA Grill, now served on its own host and paths). It runs only as a streamable-HTTP server behind the gateway at `mcp.index4.ai` / `mcp-dev.index4.ai`. There is no stdio or local mode. Tools: `index4ai_ingest` (+ `_sync`, `_batch`, `_resume`), `index4ai_upload_url`, `index4ai_search`, `index4ai_jobs_status`, `index4ai_docs_list`, `index4ai_attributes`, `index4ai_projects`, `index4ai_explain`.
 
 `plugins/index4ai/` is the agent plugin (skills + MCP declaration pointing at `mcp.index4.ai`), listed by `.claude-plugin/marketplace.json`; its skills document the tool surface, so update them when tools change. Go identifiers still say `Grill` (`GrillError`, `grillClient`, `grill*.go`); the service is called index4.ai, and every user-facing name, description and message says so. Identifiers that cannot carry a dot keep `index4ai`: tool names (`index4ai_search`), skill names (`index4ai-add-documents`), the plugin, marketplace and MCP server key, the repo and image, and the `/index4ai/v1` path. Log messages (`slog`) also still say `index4ai`.
 
@@ -20,7 +20,8 @@ All calls go to `apiBaseURL()` = `https://api.index4.ai/v1` (`tools/common.go`; 
 
 | Call | Path |
 |------|------|
-| ingest (file or `X-Remote-URL`) | `POST /ingest` |
+| ingest (file, `X-Remote-URL`, or `X-Upload-ID` after a signed upload) | `POST /ingest` |
+| signed upload URL (`index4ai_upload_url`) | `POST /ingest/upload-url` |
 | search / search in doc | `POST /search`, `POST /searchInDoc` |
 | list docs | `GET /docs?limit=100&cursor=` |
 | attributes | `GET /attributes` |
