@@ -122,16 +122,17 @@ func TestLoggingMiddlewareFlushes(t *testing.T) {
 	}
 }
 
-// tools/list must carry the cache hints, and the tool set must stay free of
-// per-caller content for "public" to be correct.
+// tools/list must carry the cache hints.
 func TestToolsListIsCacheable(t *testing.T) {
 	ctx := context.Background()
 	server := mcp.NewServer(&mcp.Implementation{Name: "t", Version: "0"}, &mcp.ServerOptions{SetCacheable: setCacheable})
 	tools.Register(server)
 	st, ct := mcp.NewInMemoryTransports()
-	if _, err := server.Connect(ctx, st, nil); err != nil {
+	ss, err := server.Connect(ctx, st, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
+	defer ss.Close()
 	session, err := mcp.NewClient(&mcp.Implementation{Name: "c", Version: "0"}, nil).Connect(ctx, ct, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -141,8 +142,8 @@ func TestToolsListIsCacheable(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if res.TTLMs != 3600000 || res.CacheScope != "public" {
-		t.Fatalf("tools/list ttlMs=%d cacheScope=%q, want 3600000 public", res.TTLMs, res.CacheScope)
+	if res.TTLMs != 600000 || res.CacheScope != "private" {
+		t.Fatalf("tools/list ttlMs=%d cacheScope=%q, want 600000 private", res.TTLMs, res.CacheScope)
 	}
 }
 
@@ -161,5 +162,17 @@ func TestLoggingMiddlewareRecordsMcpHeaders(t *testing.T) {
 	out := buf.String()
 	if !strings.Contains(out, "mcp_method=tools/call") || !strings.Contains(out, "mcp_name=index4ai_search") {
 		t.Fatalf("log line missing MCP headers: %s", out)
+	}
+}
+
+func TestHeaderForLogBoundsLengthAndUTF8(t *testing.T) {
+	req := httptest.NewRequest("POST", "/", nil)
+	req.Header.Set("Mcp-Name", strings.Repeat("a", 500))
+	if got := headerForLog(req, "Mcp-Name"); len(got) != 128 {
+		t.Fatalf("len=%d, want 128", len(got))
+	}
+	req.Header.Set("Mcp-Name", "ok\xff")
+	if got := headerForLog(req, "Mcp-Name"); got != "ok?" {
+		t.Fatalf("got %q", got)
 	}
 }
