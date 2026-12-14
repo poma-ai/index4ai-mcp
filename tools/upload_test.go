@@ -67,7 +67,7 @@ func TestUploadURLMint(t *testing.T) {
 	if out.UploadID != "up_123" || out.URL != testSignedURL || out.Method != "PUT" || out.MaxBytes != 536870912 || out.Headers["Content-Type"] != "application/pdf" {
 		t.Fatalf("out = %+v", out)
 	}
-	want := "curl -sS --fail-with-body -X PUT -H 'Content-Type: application/pdf' -H 'x-goog-content-length-range: 0,10' -T <path-to-file> '" + testSignedURL + "'"
+	want := "curl -sS --fail -X PUT -H 'Content-Type: application/pdf' -H 'x-goog-content-length-range: 0,10' -T <path-to-file> '" + testSignedURL + "'"
 	if out.Curl != want {
 		t.Fatalf("curl = %q\nwant   %q", out.Curl, want)
 	}
@@ -115,15 +115,16 @@ func TestUploadURLMintRefusals(t *testing.T) {
 		code      string
 		retryable bool
 	}{
-		"not found":         {404, `{"error":"` + leak + `"}`, CodeUploadUnsupported, false},
-		"not implemented":   {501, `{"reason":"upload_url_unsupported","error":"` + leak + `"}`, CodeUploadUnsupported, false},
-		"bad request":       {400, `{"reason":"filename_invalid","error":"` + leak + `"}`, CodeInvalidInput, false},
-		"too large":         {413, `{"error":"` + leak + `"}`, CodeInvalidInput, false},
-		"storage cap":       {402, `{"reason":"storage_cap_exceeded"}`, CodeStorageCapExceeded, false},
-		"unavailable":       {503, `{"reason":"orga_access_unavailable","retry_after_seconds":5}`, CodeUpstreamError, true},
-		"unknown 500":       {500, `{"error":"boom"}`, CodeUpstreamError, true},
-		"unauthenticated":   {401, `{}`, CodeAuthExpired, false},
-		"fair use throttle": {429, `{"reason":"fair_use_ingest_stopped","retry_after_seconds":30}`, CodeFairUseIngestStopped, true},
+		"not found":          {404, `{"error":"` + leak + `"}`, CodeUploadUnsupported, false},
+		"not implemented":    {501, `{"reason":"upload_url_unsupported","error":"` + leak + `"}`, CodeUploadUnsupported, false},
+		"bad request":        {400, `{"reason":"filename_invalid","error":"` + leak + `"}`, CodeInvalidInput, false},
+		"too large":          {413, `{"error":"` + leak + `"}`, CodeInvalidInput, false},
+		"storage cap":        {402, `{"reason":"storage_cap_exceeded"}`, CodeStorageCapExceeded, false},
+		"unavailable":        {503, `{"reason":"orga_access_unavailable","retry_after_seconds":5}`, CodeUpstreamError, true},
+		"method not allowed": {405, `{}`, CodeUploadUnsupported, false},
+		"unknown 500":        {500, `{"error":"boom"}`, CodeUpstreamError, true},
+		"unauthenticated":    {401, `{}`, CodeAuthExpired, false},
+		"fair use throttle":  {429, `{"reason":"fair_use_ingest_stopped","retry_after_seconds":30}`, CodeFairUseIngestStopped, true},
 	} {
 		t.Run(name, func(t *testing.T) {
 			uploadStub(t, refuse(tc.status, tc.body), nil)
@@ -261,6 +262,41 @@ func TestIngestBatchWithUploadID(t *testing.T) {
 		{UploadID: "up_1"}, {URL: "https://example.com/a.pdf"},
 	}})
 	if out.SubmittedCount != 2 || out.Results[0].JobID != "job-up_1" || out.Results[0].Name != "up_1" {
+		t.Fatalf("out = %+v", out)
+	}
+}
+
+// A replayed claim returns the same job and may answer 200.
+func TestIngestUploadClaimReplayAnswers200(t *testing.T) {
+	uploadStub(t, nil, func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"job_id":"job-9"}`)) })
+	_, out, _ := GrillIngest(context.Background(), nil, GrillIngestInput{Token: "tok", UploadID: "up_123"})
+	if out.Error != "" || out.JobID != "job-9" {
+		t.Fatalf("out = %+v", out)
+	}
+	// Only a claim gets that leniency: a url ingest still needs 201.
+	_, out, _ = GrillIngest(context.Background(), nil, GrillIngestInput{Token: "tok", URL: "https://example.com/a.pdf"})
+	if out.Code != CodeUpstreamError {
+		t.Fatalf("url ingest on 200: code = %q", out.Code)
+	}
+}
+
+func TestUploadIDAcceptsCommonIDShapes(t *testing.T) {
+	for _, id := range []string{"up_123", "3f2b8c1e-0000-4000-8000-123456789abc", "a.b:c+d/e=f~g"} {
+		if !uploadIDRe.MatchString(id) {
+			t.Errorf("%q rejected", id)
+		}
+	}
+	for _, id := range []string{"", "a b", "a\r\nX: 1", strings.Repeat("a", 257)} {
+		if uploadIDRe.MatchString(id) {
+			t.Errorf("%q accepted", id)
+		}
+	}
+}
+
+func TestUploadURLMint503IsNotWordedAsIngest(t *testing.T) {
+	uploadStub(t, refuse(503, `{}`), nil)
+	_, out, _ := UploadURL(context.Background(), nil, UploadURLInput{Token: "tok", Filename: "a.pdf", SizeBytes: 5})
+	if out.Code != CodeUpstreamError || !out.Retryable || strings.Contains(out.Error, "docs_list") {
 		t.Fatalf("out = %+v", out)
 	}
 }

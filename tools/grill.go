@@ -48,7 +48,7 @@ var retryAfterSchema = &jsonschema.Schema{
 // errorHandlingGuidance is appended to every error-returning tool's description
 // so the calling LLM branches on the machine-readable `code`/`retryable` fields
 // rather than string-matching the prose `error`.
-const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`, retryable `upstream_error` such as 5xx or an unrecognised 429) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`, `upload_size_mismatch`, `upload_unsupported`) must NOT be retried — fix the cause or abort. `payment_required` means credits are exhausted or the project payer's subscription ended, or an unrecognised billing refusal (read the message); `storage_cap_exceeded` means delete documents, use a larger plan, or subscribe if no subscription covers the project (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` is a throttle, not a failure: the tool retries inline only when `retry_after_seconds` is 10 or less, otherwise it returns the throttle at once and you retry after `retry_after_seconds`."
+const errorHandlingGuidance = " On any error, `code` classifies it. Only retry when `retryable` is true (`too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, transient `transport_error`/`stream_error`, retryable `upstream_error` such as 5xx or an unrecognised 429) after `retry_after_seconds`. Terminal codes (`auth_expired`, `payment_required`, `storage_cap_exceeded`, `orga_subscription_required`, `forbidden`, `project_protected`, `invalid_input`, `parse_error`, `job_failed`, `upload_size_mismatch`, `upload_unsupported`) must NOT be retried — fix the cause or abort. `upload_incomplete` is not auto-retryable either: finish the PUT to the signed URL first, then repeat the same ingest call with the same `upload_id`. `payment_required` means credits are exhausted or the project payer's subscription ended, or an unrecognised billing refusal (read the message); `storage_cap_exceeded` means delete documents, use a larger plan, or subscribe if no subscription covers the project (credits do not help); `fair_use_ingest_stopped` is not job capacity, so polling jobs does not help: tell the user and retry later; `fair_use_search_throttled` is a throttle, not a failure: the tool retries inline only when `retry_after_seconds` is 10 or less, otherwise it returns the throttle at once and you retry after `retry_after_seconds`."
 
 var grillIngestInputSchema = &jsonschema.Schema{
 	Type: "object",
@@ -280,7 +280,8 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 			return "", ge
 		}
 	}
-	if st != http.StatusCreated {
+	// A replayed claim of the same upload_id returns the same job and may answer 200.
+	if st != http.StatusCreated && !(input.UploadID != "" && st == http.StatusOK) {
 		return "", GrillError{Error: upstreamHTTPMessage("index4.ai ingest", st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}
 	}
 	j, err := client.ParseJob(body)

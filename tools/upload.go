@@ -12,6 +12,7 @@ package tools
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -25,7 +26,7 @@ import (
 )
 
 // uploadIDRe bounds an upload_id before it is sent as a header value.
-var uploadIDRe = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
+var uploadIDRe = regexp.MustCompile(`^[A-Za-z0-9._~:+/=-]{1,256}$`)
 
 var headerNameRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$")
 
@@ -125,7 +126,7 @@ func UploadURL(ctx context.Context, _ *mcp.CallToolRequest, input UploadURLInput
 	if name != "" {
 		name = filepath.Base(name)
 	}
-	if name == "" || name == "." || name == ".." || strings.ContainsAny(name, "\r\n\x00") {
+	if name == "" || name == "." || name == ".." || name == "/" || name == string(filepath.Separator) || strings.ContainsAny(name, "\r\n\x00") {
 		return fail(errOut(CodeInvalidInput, "filename is required (a basename such as report.pdf)"))
 	}
 	if input.SizeBytes <= 0 {
@@ -141,6 +142,14 @@ func UploadURL(ctx context.Context, _ *mcp.CallToolRequest, input UploadURLInput
 		return fail(GrillError{Error: err.Error(), Code: CodeTransportError, Retryable: isRetryableCode(CodeTransportError, 0)})
 	}
 	const op = "index4.ai upload url"
+	if st == http.StatusServiceUnavailable {
+		// Not classifyIngestRefusal: its 503 text talks about a document that may already be indexed.
+		retry := parseRefusal(body).RetryAfterSeconds
+		if retry <= 0 {
+			retry = defaultRetryAfter
+		}
+		return fail(GrillError{Error: fmt.Sprintf("%s: temporarily unavailable (HTTP 503). No upload was reserved. Retry the same call after ~%ds.", op, retry), Code: CodeUpstreamError, Retryable: true, RetryAfterSeconds: retry})
+	}
 	if msg, code := interpretAuthError(ctx, input.Token, st, body, op); msg != "" {
 		return fail(errOut(code, "%s", msg))
 	}
@@ -201,7 +210,7 @@ func uploadCurl(m *uploadMint) string {
 	}
 	sort.Strings(keys)
 	var b strings.Builder
-	b.WriteString("curl -sS --fail-with-body -X PUT")
+	b.WriteString("curl -sS --fail -X PUT")
 	for _, k := range keys {
 		b.WriteString(" -H " + shellQuote(k+": "+m.Headers[k]))
 	}
@@ -237,7 +246,7 @@ const uploadFallbackHint = "Signed uploads are not available on this deployment:
 // upload URL. All messages are fixed text: no upstream text reaches them.
 func interpretUploadMintRefusal(status int, body []byte, op string) (GrillError, bool) {
 	switch status {
-	case http.StatusNotFound, http.StatusNotImplemented:
+	case http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotImplemented:
 		return errOut(CodeUploadUnsupported, "%s: not available (HTTP %d). %s", op, status, uploadFallbackHint), true
 	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnprocessableEntity:
 		return errOut(CodeInvalidInput, "%s: the request was refused as invalid (HTTP %d, reason: %s). Check filename and size_bytes; size_bytes must not exceed the API's maximum file size.", op, status, publicReason(refusalReason(body))), true

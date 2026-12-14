@@ -112,7 +112,7 @@ For a large local file, the tool `index4ai_upload_url` asks the index4.ai API fo
 2. `PUT` the file bytes to `url` with exactly the returned `headers` before `expires_at`. This needs a shell or an HTTP client that can PUT a local file.
 3. `index4ai_ingest`, `index4ai_ingest_sync` or an `index4ai_ingest_batch` item with `upload_id`.
 
-The `url` is a credential: it is not logged by this server, and should not be repeated to the user. `upload_incomplete` means no finished upload was found (finish the PUT, then retry the same call), `upload_size_mismatch` means the file is larger than the declared `size_bytes`, and `upload_unsupported` means the API does not offer signed uploads (use `url` or `/ingest-upload`).
+The `url` is a credential: it is not logged by this server, and should not be repeated to the user. `upload_incomplete` means no finished upload was found (finish the PUT, then repeat the same ingest call), `upload_size_mismatch` means the file is larger than the declared `size_bytes`, and `upload_unsupported` means the API does not offer signed uploads (use `url` or `/ingest-upload`).
 
 ## Large uploads: `POST /ingest-upload`
 
