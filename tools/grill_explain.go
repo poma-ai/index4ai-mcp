@@ -34,7 +34,7 @@ index4.ai is a managed context engine. Ingest any document, then search it with 
 index4.ai accepts files in any format: PDF, DOCX, TXT, HTML, CSV, Markdown, Json, images, and more. The server handles parsing, chunking, and embedding automatically.
 
 **How to ingest:**
-- Use ` + "`index4ai_ingest`" + ` with either ` + "`file_base64`" + ` (small files) or ` + "`url`" + ` (the server fetches it; use for large files) — returns immediately with a ` + "`job_id`" + `
+- Use ` + "`index4ai_ingest`" + ` with either ` + "`file_base64`" + ` (small files) or ` + "`url`" + ` (the server fetches it; use for large files), or ` + "`upload_id`" + ` for a large local file: call ` + "`index4ai_ingest_upload_url`" + `, upload the file to the signed URL with ` + "`curl`" + `, then pass the ` + "`upload_id`" + ` — returns immediately with a ` + "`job_id`" + `
 - Use ` + "`index4ai_ingest_sync`" + ` with the same arguments — waits until processing completes
 
 **What happens server-side:**

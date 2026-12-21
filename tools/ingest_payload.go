@@ -42,7 +42,7 @@ func ingestMaxBytes() int64 {
 func resolveGrillIngestPayload(input GrillIngestInput) (data []byte, filename string, err error) {
 	b64 := strings.TrimSpace(input.FileBase64)
 	if b64 == "" {
-		return nil, "", errors.New("one of file_base64 or url is required")
+		return nil, "", errors.New("one of file_base64, url or upload_id is required")
 	}
 
 	max := ingestMaxBytes()

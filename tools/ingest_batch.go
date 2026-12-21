@@ -21,12 +21,13 @@ var ingestBatchInputSchema = &jsonschema.Schema{
 	Properties: map[string]*jsonschema.Schema{
 		"items": {
 			Type:        "array",
-			Description: fmt.Sprintf("Documents to ingest, max %d. Each item has exactly one of url (the server fetches it; preferred) or file_base64 (small files; the whole MCP request body is capped, so a batch of base64 files must fit in it together), plus an optional filename.", ingestBatchMaxItems),
+			Description: fmt.Sprintf("Documents to ingest, max %d. Each item has exactly one of url (the server fetches it; preferred), upload_id (a large local file uploaded through index4ai_ingest_upload_url) or file_base64 (small files; the whole MCP request body is capped, so a batch of base64 files must fit in it together), plus an optional filename.", ingestBatchMaxItems),
 			Items: &jsonschema.Schema{
 				Type: "object",
 				Properties: map[string]*jsonschema.Schema{
 					"url":         {Type: "string", Description: ingestURLDescription},
-					"file_base64": {Type: "string", Description: "Standard base64 of the file bytes. Mutually exclusive with url."},
+					"upload_id":   {Type: "string", Description: uploadIDDescription},
+					"file_base64": {Type: "string", Description: "Standard base64 of the file bytes. Mutually exclusive with url and upload_id."},
 					"filename":    {Type: "string", Description: "Original basename (e.g. report.pdf). Optional; inferred from content when possible."},
 				},
 			},
@@ -68,13 +69,14 @@ var ingestBatchTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  fmt.Sprintf("Ingest several documents into index4.ai in one call, with controlled upload concurrency (default %d, max %d). Accepts up to %d items, each a url or file_base64. Returns one result per item, in input order, immediately after the uploads finish: it does not wait for server-side processing; poll progress with index4ai_jobs_status. The server cannot read the caller's local files: for a folder of local files, either upload each with file_base64 or host them and pass urls. The response includes a `scope` object identifying which project the documents were ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Free-tier accounts should set concurrency to 1. When the account is at its concurrent-job capacity the API returns too_many_jobs; those items come back with quota_exceed=true (counted in quota_exceeded_count): they were NOT ingested. Retry only the quota_exceed items once running jobs finish (poll index4ai_jobs_status); lower concurrency if it recurs. attributes and attribute_schema apply to every item.", ingestBatchDefaultConcurrent, ingestBatchMaxConcurrent, ingestBatchMaxItems) + attributesReuseGuidance + errorHandlingGuidance,
+	Description:  fmt.Sprintf("Ingest several documents into index4.ai in one call, with controlled upload concurrency (default %d, max %d). Accepts up to %d items, each a url, an upload_id or file_base64. Returns one result per item, in input order, immediately after the uploads finish: it does not wait for server-side processing; poll progress with index4ai_jobs_status. The server cannot read the caller's local files: for a folder of local files, either upload each with file_base64, upload large ones with index4ai_ingest_upload_url (one call per file, then an item with its upload_id), or host them and pass urls. The response includes a `scope` object identifying which project the documents were ingested into. ALWAYS tell the user the project (scope.project_name / scope.hint). Free-tier accounts should set concurrency to 1. When the account is at its concurrent-job capacity the API returns too_many_jobs; those items come back with quota_exceed=true (counted in quota_exceeded_count): they were NOT ingested. Retry only the quota_exceed items once running jobs finish (poll index4ai_jobs_status); lower concurrency if it recurs. attributes and attribute_schema apply to every item.", ingestBatchDefaultConcurrent, ingestBatchMaxConcurrent, ingestBatchMaxItems) + attributesReuseGuidance + errorHandlingGuidance,
 	InputSchema:  ingestBatchInputSchema,
 	OutputSchema: ingestBatchOutputSchema,
 }
 
 type IngestBatchItem struct {
 	URL        string `json:"url,omitempty"`
+	UploadID   string `json:"upload_id,omitempty"`
 	FileBase64 string `json:"file_base64,omitempty"`
 	Filename   string `json:"filename,omitempty"`
 }
@@ -151,9 +153,12 @@ func IngestBatch(ctx context.Context, _ *mcp.CallToolRequest, input IngestBatchI
 			if name == "" {
 				name = it.Filename
 			}
+			if name == "" {
+				name = it.UploadID
+			}
 			r := IngestBatchResult{Index: i, Name: name}
 			r.JobID, r.GrillError = submitIngest(ctx, c, GrillIngestInput{
-				URL: it.URL, FileBase64: it.FileBase64, Filename: it.Filename, Token: input.Token,
+				URL: it.URL, UploadID: it.UploadID, FileBase64: it.FileBase64, Filename: it.Filename, Token: input.Token,
 			}, input.ProjectID, meta)
 			r.QuotaExceed = r.Code == CodeTooManyJobs
 			results[i] = r

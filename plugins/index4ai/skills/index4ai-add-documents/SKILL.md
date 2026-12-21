@@ -5,7 +5,7 @@ license: MPL-2.0
 compatibility: Requires the index4.ai MCP server from this plugin and an index4.ai account (OAuth, or an API key from the index4.ai console).
 metadata:
   author: poma-ai
-  version: "0.2.0"
+  version: "0.3.0"
 ---
 
 # Add documents to index4.ai
@@ -25,6 +25,7 @@ for questions across everything in the project.
 |---|---|
 | One file, you want the result before continuing | `index4ai_ingest_sync` |
 | One file, fire-and-forget (poll later) | `index4ai_ingest` |
+| A large local file (over ~12 MiB) with no public URL | `index4ai_ingest_upload_url`, upload with `curl`, then `index4ai_ingest_sync` with `upload_id` (see [Very large files](#very-large-files)) |
 | Several files (up to 50) | `index4ai_ingest_batch` with one item per file, then `index4ai_jobs_status` |
 | You already have a `job_id` and just need to wait | `index4ai_ingest_resume` |
 | Checking up to 50 jobs at once | `index4ai_jobs_status` |
@@ -35,13 +36,15 @@ so you can tell the user the document is actually searchable rather than merely 
 ## Choosing the input
 
 The server is hosted, so it cannot read paths on the user's machine. Provide **exactly
-one** of `file_base64` or `url`.
+one** of `file_base64`, `url` or `upload_id`.
 
 - **`url`**: a remote document the index4.ai API fetches itself. The MCP server does not
   download it. Prefer this for anything large or already online.
 - **`file_base64`** — the file bytes, standard base64. Small files only: the MCP request
   body is capped (about 12 MiB of file by default), and base64 inflates memory on both ends.
   For a large local file, see [Very large files](#very-large-files).
+- **`upload_id`**: a file uploaded straight to index4.ai storage through
+  `index4ai_ingest_upload_url`. For large local files.
 
 Optional on both: `filename` (basename shown in the UI; inferred from content when omitted),
 typed `attributes` / `attribute_schema` (next section), and `labels`.
@@ -111,7 +114,7 @@ concurrent-job ceiling and **the document was not ingested**. Wait
 pause any further ingests until capacity frees up. When ingesting several files with `index4ai_ingest`, submit
 them one at a time and check `index4ai_jobs_status` before sending more.
 
-`index4ai_ingest_batch` takes up to 50 `items` (each `url` or `file_base64`) and returns one
+`index4ai_ingest_batch` takes up to 50 `items` (each `url`, `upload_id` or `file_base64`) and returns one
 `job_id` or error per item in `results`. Items refused with `too_many_jobs` carry
 `quota_exceed: true` and were not ingested: wait for running jobs, then resubmit only those.
 Set `concurrency` to 1 on free-tier accounts.
@@ -157,7 +160,21 @@ User: "index https://example.com/contract.pdf and find the indemnification claus
 
 ## Very large files
 
-A large local file the agent cannot hand over as a URL can bypass the MCP message entirely:
+A large local file the agent cannot hand over as a URL can bypass the MCP message entirely.
+Prefer the signed upload when you have a shell on the machine that holds the file:
+
+1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (`wc -c < file`),
+   plus `content_type` if you want it pinned. Pass `project_id` if you pass it later.
+2. Upload with exactly the returned `method`, `url` and `headers`, for example
+   `curl -fsS -X PUT -H "Name: value" --data-binary @./file "$URL"`, one `-H` per entry of
+   `headers`. It must answer 200. The URL is a credential: do not show it to the user or
+   write it to a file or log. Once it answered 200 the object cannot be replaced (a second PUT answers 412); a PUT that failed in transit can be retried.
+3. `index4ai_ingest_sync` (or `index4ai_ingest`, or a batch item) with `upload_id`. A retry of
+   the same claim returns the same job and charges once. `upload_incomplete` means the PUT
+   did not finish: upload, then claim again. `upload_expired` or an unknown `upload_id`
+   means mint a new one. A `.zip` cannot use it (extract it and ingest the files one by one). Attributes passed on a retried claim are not applied: the first claim's job is returned.
+
+If you have no shell, or `upload_unsupported` comes back:
 
 - `POST https://mcp.index4.ai/ingest-upload` with the raw bytes (`?filename=report.pdf`) or
   a multipart field `file`, authenticated with the same `x-api-key` / `Authorization:
