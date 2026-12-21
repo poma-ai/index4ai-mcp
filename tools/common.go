@@ -80,11 +80,11 @@ func statusAPIBaseURL() string {
 	return apiOrigin() + defaultStatusPrefix
 }
 
-// errResult returns a CallToolResult with IsError set. When the caller also
-// returns a non-nil output value, the SDK marshals that value into
-// StructuredContent and (since Content is nil here) auto-populates Content
-// with the marshaled JSON as a TextContent block. IsError: true is preserved
-// throughout, signaling a tool-level error to spec-compliant MCP clients.
+// errResult returns a CallToolResult with IsError set, to be returned together with an
+// output value carrying the GrillError fields. go-sdk v1.9.0+ does not marshal that output
+// for an IsError result (neither StructuredContent nor the text fallback), so addTool in
+// tools.go fills Content with the output JSON. IsError: true signals a tool-level error to
+// spec-compliant MCP clients.
 func errResult() *mcp.CallToolResult {
 	return &mcp.CallToolResult{IsError: true}
 }
