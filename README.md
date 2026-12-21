@@ -39,7 +39,7 @@ To use an API key instead of OAuth, add `"headers": { "x-api-key": "your-api-key
 
 ## Typical workflow
 
-1. `index4ai_ingest_sync` (or `index4ai_ingest`) with `file_base64` for small files or `url` for anything large. Note the returned `job_id`. It is the `doc_id` once done, unless the result carries a `grill` object; then `grill.doc_id` is the document (see [Dedup and re-ingest](#dedup-and-re-ingest)).
+1. `index4ai_ingest_sync` (or `index4ai_ingest`) with `file_base64` for small files, `url` for anything large that is online, or `upload_id` for a large local file (see [Large uploads](#large-uploads-signed-upload-url-and-post-ingest-upload)). Note the returned `job_id`. It is the `doc_id` once done, unless the result carries a `grill` object; then `grill.doc_id` is the document (see [Dedup and re-ingest](#dedup-and-re-ingest)).
 2. `index4ai_search` with a question. Pass the `doc_id` as `doc_filter` to restrict to one document.
 
 ## Tools
@@ -49,7 +49,8 @@ To use an API key instead of OAuth, add `"headers": { "x-api-key": "your-api-key
 | `index4ai_explain` | Explanation of how index4.ai works: ingest flow, search, result format, API key setup. No arguments or auth. |
 | `index4ai_ingest` | Starts ingest and returns `job_id` after upload. Does not wait for indexing. |
 | `index4ai_ingest_sync` | Ingest and wait until the job reaches a terminal state. Returns `job_id` and status `events`. |
-| `index4ai_ingest_batch` | Ingest up to 50 documents (`url` or `file_base64` each) with bounded upload concurrency. Returns one `job_id` or error per item, in input order. Does not wait for indexing. |
+| `index4ai_ingest_upload_url` | Mint a signed upload URL for a large local file. The caller PUTs the bytes straight to index4.ai storage, then claims them with `upload_id` on an ingest tool. Nothing is ingested until the claim. |
+| `index4ai_ingest_batch` | Ingest up to 50 documents (`url`, `upload_id` or `file_base64` each) with bounded upload concurrency. Returns one `job_id` or error per item, in input order. Does not wait for indexing. |
 | `index4ai_ingest_resume` | Reconnect to an in-progress job's status stream and wait until terminal. |
 | `index4ai_jobs_status` | Status snapshots for up to 50 jobs in one call. No streaming. |
 | `index4ai_search` | Hybrid search returning concatenated context text for RAG. `doc_filter` restricts to one document. |
@@ -61,18 +62,19 @@ Every tool accepts an optional `token` (overrides the header credential). All ex
 
 ### `index4ai_ingest_batch` arguments
 
-`items` (required, 1 to 50): each item has exactly one of `url` or `file_base64`, plus an optional `filename`. `concurrency` (default 5, max 10; use 1 on free-tier accounts). `attributes`, `attribute_schema` and `project_id` behave as for `index4ai_ingest` and apply to every item. There is no `file_paths` argument: the hosted server cannot read the caller's disk, so local files go in as `file_base64` (all items together must fit the MCP request body limit) or are hosted and passed as `url`.
+`items` (required, 1 to 50): each item has exactly one of `url`, `upload_id` or `file_base64`, plus an optional `filename`. `concurrency` (default 5, max 10; use 1 on free-tier accounts). `attributes`, `attribute_schema` and `project_id` behave as for `index4ai_ingest` and apply to every item. There is no `file_paths` argument: the hosted server cannot read the caller's disk, so local files go in as `file_base64` (all items together must fit the MCP request body limit), as an `upload_id` from `index4ai_ingest_upload_url` (one mint and upload per file), or are hosted and passed as `url`.
 
 The result has `results[]` (`index`, `name`, and either `job_id` or `error`/`code`/`retryable`), `submitted_count`, `failed_count`, `quota_exceeded_count` and `scope`. Items refused with `too_many_jobs` carry `quota_exceed: true` and were not ingested; retry only those once running jobs finish.
 
 ### `index4ai_ingest` / `index4ai_ingest_sync` arguments
 
-Provide exactly one of `file_base64` or `url`.
+Provide exactly one of `file_base64`, `url` or `upload_id`.
 
 | Argument | Type | Description |
 |----------|------|-------------|
 | `file_base64` | string | Standard base64 of the file bytes. Bounded by the MCP request body limit (~12 MiB of file by default). |
 | `url` | string | Remote URL the index4.ai API fetches and ingests. The MCP does not download it. Use for large files. |
+| `upload_id` | string | The `upload_id` from `index4ai_ingest_upload_url`, after the file was uploaded to the signed URL. Starts the job on that object in place. Retrying the same claim returns the same job and charges once. `filename` is ignored. |
 | `filename` | string | Original basename (e.g. `report.pdf`). Inferred from content when omitted. |
 | `attributes` | object | Typed document attributes, `{name: value}`. Values are strings, numbers, booleans, or non-empty arrays of one kind. Names match `^[a-z0-9_]{1,64}$`, are permanent per project and count against `max_names`. Sent as `X-Attributes`, capped at 64 names and 2048 characters. |
 | `attribute_schema` | object | Type declarations `{name: {"type": "<type>"}}` for names in `attributes`, only where the value cannot say the type (`encrypted_text` always, `datetime` for a new name, the array type of an empty array). |
@@ -100,9 +102,21 @@ When the API reports the outcome, `index4ai_ingest_sync`, `index4ai_ingest_resum
 
 ### Errors
 
-On error the MCP result has `isError: true`, a prose `error`, and a stable `code` (`missing_token`, `invalid_input`, `auth_expired`, `payment_required` (credits exhausted, subscription ended, or an unrecognised billing refusal), `storage_cap_exceeded`, `orga_subscription_required`, `project_protected`, `forbidden`, `too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, `upstream_error`, `transport_error`, `parse_error`, `job_failed`, `stream_error`). Retry only when `retryable` is true, after `retry_after_seconds`. Refusals are classified by the API's `reason`, not the status code: a storage or file cap (402) is not a credit shortfall, and a fair-use ingest pause (429) is not job capacity. A throttled search whose `retry_after_seconds` is 10 or less is retried inside the tool (up to twice, waiting exactly that long). A longer hint is returned at once as `fair_use_search_throttled` with the full delay.
+On error the MCP result has `isError: true`, a prose `error`, and a stable `code` (`missing_token`, `invalid_input`, `auth_expired`, `payment_required` (credits exhausted, subscription ended, or an unrecognised billing refusal), `storage_cap_exceeded`, `orga_subscription_required`, `project_protected`, `forbidden`, `too_many_jobs`, `fair_use_ingest_stopped`, `fair_use_search_throttled`, `upstream_error`, `transport_error`, `parse_error`, `job_failed`, `stream_error`, `upload_claim_in_progress` (transient), `upload_unsupported` (signed uploads are off on this deployment)). Retry only when `retryable` is true, after `retry_after_seconds`. Refusals are classified by the API's `reason`, not the status code: a storage or file cap (402) is not a credit shortfall, and a fair-use ingest pause (429) is not job capacity. A throttled search whose `retry_after_seconds` is 10 or less is retried inside the tool (up to twice, waiting exactly that long). A longer hint is returned at once as `fair_use_search_throttled` with the full delay.
 
-## Large uploads: `POST /ingest-upload`
+## Large uploads: signed upload URL and `POST /ingest-upload`
+
+### Signed upload (`index4ai_ingest_upload_url`)
+
+For a large local file with no public URL. The bytes go from the caller's machine to the index4.ai input bucket and never pass through this server or a model context.
+
+1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (and optionally `content_type`). The answer has `upload_id`, `method` (`PUT`), `url`, `headers`, `expires_at` and `max_bytes` (512 MiB by default).
+2. From a shell that holds the file, upload with exactly that method and headers: `curl -fsS -X PUT -H "Content-Type: application/pdf" -H "x-goog-if-generation-match: 0" --data-binary @./report.pdf "$URL"` (one `-H` per entry of `headers`). The signature pins the method, the `Content-Type` and a size limit. A PUT that answered 200 cannot be repeated (a second one answers 412); one that failed in transit can be retried. The URL is a credential: keep it out of logs.
+3. `index4ai_ingest` / `index4ai_ingest_sync` (or a batch item) with `upload_id`, and the same `project_id`. `attributes` apply as for any ingest.
+
+Credit, fair-use and plan checks run at the mint, so a refusal costs no transfer. Byte-level plan storage is checked at the claim. An unclaimed upload can be claimed until an hour after `expires_at` and is removed later. A `.zip` is refused (`invalid_input`): extract it and ingest the files individually. A retried claim returns the existing job, so `attributes` passed on the retry are not applied. The mint answers `501` (`upload_unsupported`) on a deployment without signed uploads.
+
+### `POST /ingest-upload`
 
 Uploads a file without going through an MCP message. Same auth as MCP (`x-api-key` or `Authorization: Bearer`). Optional `X-Project-ID` is forwarded.
 

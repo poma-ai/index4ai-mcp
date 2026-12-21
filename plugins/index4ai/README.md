@@ -51,7 +51,7 @@ Prefer an API key over OAuth? Add headers:
 
 The server is hosted only, so it cannot read files on your machine. Ingest remote
 documents by `url` and small ones by `file_base64`; large local files go through
-`POST https://mcp.index4.ai/ingest-upload` (see the ingest skill).
+a signed upload (`index4ai_ingest_upload_url`) or `POST https://mcp.index4.ai/ingest-upload` (see the ingest skill).
 
 ## Tools the plugin exposes
 
@@ -60,6 +60,7 @@ documents by `url` and small ones by `file_base64`; large local files go through
 | `index4ai_explain` | How index4.ai works, and how to get an API key. No auth. |
 | `index4ai_ingest` | Start an ingest, return `job_id` immediately. |
 | `index4ai_ingest_sync` | Ingest and wait for a terminal state. |
+| `index4ai_ingest_upload_url` | Signed upload URL for a large local file; claim it with `upload_id` on an ingest tool. |
 | `index4ai_ingest_batch` | Ingest up to 50 documents in one call; one `job_id` or error per item. |
 | `index4ai_ingest_resume` | Reattach to a running job's status stream. |
 | `index4ai_jobs_status` | Status snapshots for up to 50 jobs. |
@@ -70,7 +71,7 @@ documents by `url` and small ones by `file_base64`; large local files go through
 
 ## Versioning
 
-`plugin.json` tracks the tool surface it documents (currently `0.3.1`). When the tools in
+`plugin.json` tracks the tool surface it documents (currently `0.4.0`). When the tools in
 `tools/` change, update the skills and bump `version` in `plugin.json` and in
 `.claude-plugin/plugin.json`. The marketplace entry carries no version on purpose: Claude
 Code takes it from `.claude-plugin/plugin.json`, and installed users only receive an update

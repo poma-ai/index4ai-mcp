@@ -111,6 +111,10 @@ const (
 	CodeParseError               = "parse_error"
 	CodeJobFailed                = "job_failed"
 	CodeStreamError              = "stream_error"
+	// Signed uploads. upload_claim_in_progress is transient (another request holds the claim);
+	// upload_unsupported means the deployment does not sign uploads.
+	CodeUploadClaimInProgress = "upload_claim_in_progress"
+	CodeUploadUnsupported     = "upload_unsupported"
 )
 
 // GrillError is the shared, embeddable error envelope for every grill tool
@@ -143,7 +147,7 @@ func errOut(code, format string, args ...any) GrillError {
 // it from this function so the contract can't drift out of sync per-site.
 func isRetryableCode(code string, httpStatus int) bool {
 	switch code {
-	case CodeTooManyJobs, CodeTransportError, CodeStreamError, CodeFairUseIngestStopped, CodeFairUseSearchThrottled:
+	case CodeTooManyJobs, CodeTransportError, CodeStreamError, CodeFairUseIngestStopped, CodeFairUseSearchThrottled, CodeUploadClaimInProgress:
 		return true
 	case CodeUpstreamError:
 		return httpStatus >= 500 || httpStatus == http.StatusTooManyRequests
