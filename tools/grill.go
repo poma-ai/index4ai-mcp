@@ -280,7 +280,7 @@ func submitIngest(ctx context.Context, c *client.Client, input GrillIngestInput,
 	}
 	j, err := client.ParseJob(body)
 	if err != nil || j.JobID == "" {
-		return "", errOut(CodeParseError, "index4.ai ingest: could not parse job_id from response: %s", string(body))
+		return "", errOut(CodeParseError, "index4.ai ingest: could not parse job_id from the response")
 	}
 	slog.Info("index4ai ingest job_id", "job_id", j.JobID)
 	return j.JobID, GrillError{}
@@ -1287,7 +1287,7 @@ func GrillProjects(ctx context.Context, _ *mcp.CallToolRequest, input GrillProje
 	if projectKey {
 		var p grillProject
 		if err := json.Unmarshal(body, &p); err != nil || (p.ProjectID == "" && p.ID == "") {
-			return errResult(), GrillProjectsOutput{GrillError: errOut(CodeParseError, "index4.ai projects: parse /projects/info response: %s", string(body))}, nil
+			return errResult(), GrillProjectsOutput{GrillError: errOut(CodeParseError, "index4.ai projects: could not parse the /projects/info response")}, nil
 		}
 		projects = []grillProject{p}
 	} else {

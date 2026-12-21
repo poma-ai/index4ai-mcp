@@ -354,10 +354,13 @@ func interpretAuthError(ctx context.Context, inputToken string, statusCode int, 
 		return "", ""
 	}
 
-	return fmt.Sprintf(
-		"%s: forbidden (HTTP 403). The token provided via %s was rejected. Response: %s",
-		operation, src, bodyStr,
-	), CodeForbidden
+	// An unrecognised 403 body (a gateway or WAF page, plaintext) is never echoed: only the JSON
+	// error/message field, bounded and cleaned, as upstreamHTTPMessage does.
+	text := fmt.Sprintf("%s: forbidden (HTTP 403). The token provided via %s was rejected.", operation, src)
+	if detail := upstreamDetail(body); detail != "" {
+		text += " Server: " + detail
+	}
+	return text, CodeForbidden
 }
 
 // interpretTooManyJobs recognises the job-capacity backpressure signal and, when
@@ -672,6 +675,15 @@ func sanitizeEcho(text string) string {
 // carries one, bounded and cleaned. A body that is not such JSON (a proxy page,
 // plaintext) is never echoed.
 func upstreamHTTPMessage(operation string, status int, body []byte) string {
+	if detail := upstreamDetail(body); detail != "" {
+		return fmt.Sprintf("%s: HTTP %d: %s", operation, status, detail)
+	}
+	return fmt.Sprintf("%s: HTTP %d", operation, status)
+}
+
+// upstreamDetail is the body's own `error` (or `message`) field when the body is JSON that carries
+// one, bounded and cleaned. A body that is not such JSON (a proxy page, plaintext) yields "".
+func upstreamDetail(body []byte) string {
 	var e struct {
 		Error   string `json:"error"`
 		Message string `json:"message"`
@@ -681,10 +693,7 @@ func upstreamHTTPMessage(operation string, status int, body []byte) string {
 	if detail == "" {
 		detail = e.Message
 	}
-	if detail = sanitizeEcho(detail); detail != "" {
-		return fmt.Sprintf("%s: HTTP %d: %s", operation, status, detail)
-	}
-	return fmt.Sprintf("%s: HTTP %d", operation, status)
+	return sanitizeEcho(detail)
 }
 
 // legacyQuotaExceeded recognises the pre-reason shapes of a credit shortfall: a
