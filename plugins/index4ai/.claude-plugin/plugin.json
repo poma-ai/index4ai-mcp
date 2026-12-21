@@ -1,7 +1,7 @@
 {
   "name": "index4ai",
   "displayName": "index4.ai",
-  "version": "0.4.0",
+  "version": "0.4.1",
   "description": "index4.ai: ingest documents into the index4.ai context engine and run semantic search over them from any agent.",
   "author": {
     "name": "POMA AI",

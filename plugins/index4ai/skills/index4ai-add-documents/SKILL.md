@@ -5,7 +5,7 @@ license: MPL-2.0
 compatibility: Requires the index4.ai MCP server from this plugin and an index4.ai account (OAuth, or an API key from the index4.ai console).
 metadata:
   author: poma-ai
-  version: "0.3.0"
+  version: "0.3.1"
 ---
 
 # Add documents to index4.ai
@@ -165,9 +165,9 @@ Prefer the signed upload when you have a shell on the machine that holds the fil
 
 1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (`wc -c < file`),
    plus `content_type` if you want it pinned. Pass `project_id` if you pass it later.
-2. Upload with exactly the returned `method`, `url` and `headers`, for example
-   `curl -fsS -X PUT -H "Name: value" --data-binary @./file "$URL"`, one `-H` per entry of
-   `headers`. It must answer 200. The URL is a credential: do not show it to the user or
+2. Upload with exactly the returned `method`, `url` and `headers`. Run the returned POSIX-shell `curl`
+   command in the same shell after `UPLOAD_FILE='/path/to/file'` (every server-provided piece
+   in it is shell-quoted; quote the path in the assignment too). It must answer 200. The URL is a credential: do not show it to the user or
    write it to a file or log. Once it answered 200 the object cannot be replaced (a second PUT answers 412); a PUT that failed in transit can be retried.
 3. `index4ai_ingest_sync` (or `index4ai_ingest`, or a batch item) with `upload_id`. A retry of
    the same claim returns the same job and charges once. `upload_incomplete` means the PUT
