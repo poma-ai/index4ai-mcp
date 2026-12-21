@@ -225,7 +225,7 @@ func HandleIngestUpload(w http.ResponseWriter, r *http.Request) {
 
 	j, err := client.ParseJob(body)
 	if err != nil || j.JobID == "" {
-		writeIngestUploadError(w, http.StatusBadGateway, GrillError{Error: fmt.Sprintf("could not parse job_id from response: %s", string(body)), Code: CodeParseError})
+		writeIngestUploadError(w, http.StatusBadGateway, GrillError{Error: "index4.ai ingest: could not parse job_id from the response", Code: CodeParseError})
 		return
 	}
 
