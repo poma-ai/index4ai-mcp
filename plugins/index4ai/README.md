@@ -71,7 +71,7 @@ a signed upload (`index4ai_ingest_upload_url`) or `POST https://mcp.index4.ai/in
 
 ## Versioning
 
-`plugin.json` tracks the tool surface it documents (currently `0.4.0`). When the tools in
+`plugin.json` tracks the tool surface it documents (currently `0.4.1`). When the tools in
 `tools/` change, update the skills and bump `version` in `plugin.json` and in
 `.claude-plugin/plugin.json`. The marketplace entry carries no version on purpose: Claude
 Code takes it from `.claude-plugin/plugin.json`, and installed users only receive an update

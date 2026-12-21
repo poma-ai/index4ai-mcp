@@ -18,8 +18,10 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"net/url"
 	"path/filepath"
 	"regexp"
+	"sort"
 	"strings"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -119,6 +121,68 @@ func classifyUploadRefusal(status int, body []byte, operation string) (GrillErro
 	return GrillError{}, false
 }
 
+type uploadMint struct {
+	UploadID  string            `json:"upload_id"`
+	Method    string            `json:"method"`
+	URL       string            `json:"url"`
+	Headers   map[string]string `json:"headers"`
+	ExpiresAt string            `json:"expires_at"`
+	MaxBytes  int64             `json:"max_bytes"`
+}
+
+var headerNameRe = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]{1,128}$")
+
+// validateUploadMint checks the API answer before it is handed to an agent that may put it into a shell
+// command: a plain upload_id, PUT, an https URL without fragment, spaces or control characters, plain header names and values without line breaks or NUL.
+// The returned text is fixed and never echoes the response, which holds the signed URL.
+// Ported from the first signed-upload implementation (#15), which validated the answer this way.
+func validateUploadMint(m *uploadMint) string {
+	if !uploadIDRe.MatchString(m.UploadID) {
+		return "response has no usable upload_id"
+	}
+	if m.Method == "" {
+		m.Method = http.MethodPut
+	}
+	if m.Method != http.MethodPut {
+		return "response names an unsupported upload method"
+	}
+	u, err := url.Parse(m.URL)
+	if err != nil || u.Scheme != "https" || u.Hostname() == "" || u.Fragment != "" || strings.Contains(m.URL, "#") || strings.IndexFunc(m.URL, isCtlOrSpace) >= 0 {
+		return "response has no usable https upload URL"
+	}
+	for k, v := range m.Headers {
+		if !headerNameRe.MatchString(k) || strings.IndexFunc(v, isCtl) >= 0 {
+			return "response has an unusable upload header"
+		}
+	}
+	return ""
+}
+
+// uploadCurl builds a ready PUT command. Every server-provided piece is single-quoted, so it cannot break
+// out of the command (a header value or URL holding a quote, $() or a backtick stays one literal argument).
+func uploadCurl(m *uploadMint) string {
+	keys := make([]string, 0, len(m.Headers))
+	for k := range m.Headers {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	var b strings.Builder
+	b.WriteString("curl -sS --fail -g -X PUT")
+	for _, k := range keys {
+		b.WriteString(" -H " + shellQuote(k+": "+m.Headers[k]))
+	}
+	b.WriteString(` -T "${UPLOAD_FILE:?set UPLOAD_FILE first}" ` + shellQuote(m.URL))
+	return b.String()
+}
+
+func isCtl(r rune) bool { return (r < 0x20 && r != '\t') || r == 0x7f }
+
+func isCtlOrSpace(r rune) bool { return r <= 0x20 || r == 0x7f }
+
+func shellQuote(s string) string {
+	return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'"
+}
+
 func maxBytesFrom(body []byte) int64 {
 	var m struct {
 		MaxBytes int64 `json:"max_bytes"`
@@ -162,6 +226,7 @@ var ingestUploadURLOutputSchema = &jsonschema.Schema{
 		"headers":             {Type: "object", AdditionalProperties: &jsonschema.Schema{Type: "string"}, Description: "Headers to send with the upload request, exactly as returned."},
 		"expires_at":          {Type: "string", Description: "When the signature expires (RFC 3339). Start the upload before, and claim within an hour after."},
 		"max_bytes":           {Type: "integer", Description: "The per-file maximum."},
+		"curl":                {Type: "string", Description: "Ready upload command for a POSIX shell (sh, bash, zsh) with every server-provided piece shell-quoted; -g keeps curl from globbing the path and URL. It reads the file named by the shell variable UPLOAD_FILE: set it first, quoted (UPLOAD_FILE='/path/to/file'). Contains the signed URL: a credential."},
 		"next_step":           {Type: "string"},
 		"scope":               scopeSchema,
 		"error":               {Type: "string"},
@@ -179,7 +244,7 @@ var ingestUploadURLTool = &mcp.Tool{
 		DestructiveHint: boolPtr(false),
 		OpenWorldHint:   boolPtr(true),
 	},
-	Description:  "Authorize one direct upload of a large local file and return a short-lived signed URL. The file bytes go from the caller's machine straight to index4.ai storage: they never pass through this server or the model context, so this is the way to ingest a local file too large for file_base64 (about 12 MiB) that has no public url. Three steps: (1) call this tool with the file's filename and exact size_bytes; (2) from a shell on the machine that holds the file, upload it with exactly the returned method, url and headers, e.g. `curl -fsS -X PUT -H 'Header: value' --data-binary @./file 'URL'` (one -H per entry of headers; the signature pins the method, the Content-Type and a size limit; the upload answers 200, after which the object cannot be replaced: do not upload twice for one upload_id); (3) call index4ai_ingest (or index4ai_ingest_sync, or an index4ai_ingest_batch item) with upload_id, optionally with attributes, to start the job. The URL is a credential: never print it to the user or write it to a log or file. A zip is not accepted here (extract it and ingest the files one by one). Nothing is ingested and no credits are spent until step 3; credit, fair-use and plan checks run here too, so a refusal before the upload saves the transfer. An upload that is never claimed expires and is removed. The response includes a `scope` object identifying which project the upload belongs to: ALWAYS tell the user the project (scope.project_name / scope.hint), and pass the same project_id in step 3." + errorHandlingGuidance,
+	Description:  "Authorize one direct upload of a large local file and return a short-lived signed URL. The file bytes go from the caller's machine straight to index4.ai storage: they never pass through this server or the model context, so this is the way to ingest a local file too large for file_base64 (about 12 MiB) that has no public url. Three steps: (1) call this tool with the file's filename and exact size_bytes; (2) from a shell on the machine that holds the file, upload it with exactly the returned method, url and headers: the `curl` field is a ready POSIX-shell command: set UPLOAD_FILE='/path/to/file' in the same shell first (the signature pins the method, the Content-Type and a size limit; the upload answers 200, after which the object cannot be replaced: do not upload twice for one upload_id); (3) call index4ai_ingest (or index4ai_ingest_sync, or an index4ai_ingest_batch item) with upload_id, optionally with attributes, to start the job. The URL is a credential: never print it to the user or write it to a log or file. A zip is not accepted here (extract it and ingest the files one by one). Nothing is ingested and no credits are spent until step 3; credit, fair-use and plan checks run here too, so a refusal before the upload saves the transfer. An upload that is never claimed expires and is removed. The response includes a `scope` object identifying which project the upload belongs to: ALWAYS tell the user the project (scope.project_name / scope.hint), and pass the same project_id in step 3." + errorHandlingGuidance,
 	InputSchema:  ingestUploadURLInputSchema,
 	OutputSchema: ingestUploadURLOutputSchema,
 }
@@ -199,6 +264,7 @@ type IngestUploadURLOutput struct {
 	Headers   map[string]string `json:"headers,omitempty"`
 	ExpiresAt string            `json:"expires_at,omitempty"`
 	MaxBytes  int64             `json:"max_bytes,omitempty"`
+	Curl      string            `json:"curl,omitempty"`
 	NextStep  string            `json:"next_step,omitempty"`
 	Scope     *GrillScope       `json:"scope,omitempty"`
 	// GrillError promotes error, code, retryable, retry_after_seconds to the top level.
@@ -239,26 +305,19 @@ func IngestUploadURL(ctx context.Context, _ *mcp.CallToolRequest, input IngestUp
 	if st != http.StatusOK {
 		return errResult(), IngestUploadURLOutput{GrillError: GrillError{Error: upstreamHTTPMessage(op, st, body), Code: CodeUpstreamError, Retryable: isRetryableCode(CodeUpstreamError, st)}}, nil
 	}
-	var m struct {
-		UploadID  string            `json:"upload_id"`
-		Method    string            `json:"method"`
-		URL       string            `json:"url"`
-		Headers   map[string]string `json:"headers"`
-		ExpiresAt string            `json:"expires_at"`
-		MaxBytes  int64             `json:"max_bytes"`
-	}
+	var m uploadMint
 	// The body holds the signed URL: it is never echoed into an error.
-	if json.Unmarshal(body, &m) != nil || m.UploadID == "" || m.URL == "" {
-		return errResult(), IngestUploadURLOutput{GrillError: errOut(CodeParseError, "%s: could not parse upload_id and url from the response", op)}, nil
+	if json.Unmarshal(body, &m) != nil {
+		return errResult(), IngestUploadURLOutput{GrillError: errOut(CodeParseError, "%s: could not parse the response", op)}, nil
 	}
-	if m.Method == "" {
-		m.Method = http.MethodPut
+	if msg := validateUploadMint(&m); msg != "" {
+		return errResult(), IngestUploadURLOutput{GrillError: errOut(CodeParseError, "%s: %s", op, msg)}, nil
 	}
 	slog.Info("index4ai upload url minted", "upload_id", m.UploadID, "bytes", input.SizeBytes)
 	_, source := projectIDSource(token, input.ProjectID)
 	return nil, IngestUploadURLOutput{
-		UploadID: m.UploadID, Method: m.Method, URL: m.URL, Headers: m.Headers, ExpiresAt: m.ExpiresAt, MaxBytes: m.MaxBytes,
-		NextStep: "Upload the file with exactly this method, url and headers (answers 200), then call index4ai_ingest with upload_id=" + m.UploadID + ".",
+		UploadID: m.UploadID, Method: m.Method, URL: m.URL, Headers: m.Headers, ExpiresAt: m.ExpiresAt, MaxBytes: m.MaxBytes, Curl: uploadCurl(&m),
+		NextStep: "Upload the file with exactly this method, url and headers (answers 200; the curl field is a ready command, see its description), then call index4ai_ingest with upload_id=" + m.UploadID + ".",
 		Scope:    resolveScope(c, token, input.ProjectID, "", source),
 	}, nil
 }
