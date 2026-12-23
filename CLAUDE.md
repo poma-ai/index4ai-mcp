@@ -4,6 +4,8 @@
 
 `plugins/index4ai/` is the agent plugin (skills + MCP declaration pointing at `mcp.index4.ai`), listed by `.claude-plugin/marketplace.json`; its skills document the tool surface, so update them when tools change. Go identifiers still say `Grill` (`GrillError`, `grillClient`, `grill*.go`); the service is called index4.ai, and every user-facing name, description and message says so. Identifiers that cannot carry a dot keep `index4ai`: tool names (`index4ai_search`), skill names (`index4ai-add-documents`), the plugin, marketplace and MCP server key, the repo and image, and the `/index4ai/v1` path. Log messages (`slog`) also still say `index4ai`.
 
+Anthropic's plugin directory refuses a plugin whose skill tells the agent to run text that a server returns. Tool results are therefore data only, never a ready-made command, and a skill writes every shell command itself: the server may supply only an address or a token, carried in single quotes. The signed upload in `index4ai-add-documents` is the worked case.
+
 ## Commands
 
 ```bash

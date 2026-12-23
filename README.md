@@ -110,8 +110,16 @@ On error the MCP result has `isError: true`, a prose `error`, and a stable `code
 
 For a large local file with no public URL. The bytes go from the caller's machine to the index4.ai input bucket and never pass through this server or a model context.
 
-1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (and optionally `content_type`). The answer has `upload_id`, `method` (`PUT`), `url`, `headers`, `expires_at`, `max_bytes` (512 MiB by default) and `curl`. The server refuses an answer that is not an https URL with `PUT` and plain headers (`parse_error`).
-2. From a shell that holds the file, upload with exactly that method and headers. The `curl` field is a ready command with every server-provided piece shell-quoted. It uploads the file named by the shell variable `UPLOAD_FILE`: set it first, quoted (`UPLOAD_FILE='/path/to/file'`), in the same shell. An unset variable aborts the command with a shell error and uploads nothing. The signature pins the method, the `Content-Type` and a size limit. A PUT that answered 200 cannot be repeated (a second one answers 412); one that failed in transit can be retried. The URL is a credential: keep it out of logs.
+1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (and optionally `content_type`). The answer has `upload_id`, `method` (`PUT`), `url`, `headers`, `expires_at` and `max_bytes` (512 MiB by default). It is data only: no command comes back. The server refuses an answer that is not an https URL with `PUT` and plain headers, or whose URL holds a quote, a backslash or a non-ASCII character (`parse_error`).
+2. From a POSIX shell (sh, bash, zsh) on the machine that holds the file, upload it with a command you write yourself:
+
+   ```bash
+   curl -sS --fail -g -o /dev/null -w '%{http_code}\n' -X PUT -H 'Content-Type: CONTENT_TYPE' -H 'x-goog-content-length-range: 1,SIZE_BYTES' -H 'x-goog-if-generation-match: 0' -T 'FILE_PATH' 'SIGNED_URL'
+   ```
+
+   `FILE_PATH` is the local file (write a `'` in it as `'\''`). `CONTENT_TYPE` and `SIZE_BYTES` are the values sent in step 1; drop the `Content-Type` header when no `content_type` was sent. `SIGNED_URL` is the returned `url`, the only piece of the answer that goes into the command. The returned `headers` are for checking: if they differ from the ones in the command, do not upload. Nothing taken from the answer is run.
+
+   The command must print `200`. `-g` keeps curl from globbing brackets in the path and URL. The signature pins the method, these headers and a size limit. A PUT that answered 200 cannot be repeated (a second one answers 412, which on a retry means the first one landed); one that failed in transit can be retried. The URL is a credential: keep it out of logs.
 3. `index4ai_ingest` / `index4ai_ingest_sync` (or a batch item) with `upload_id`, and the same `project_id`. `attributes` apply as for any ingest.
 
 Credit, fair-use and plan checks run at the mint, so a refusal costs no transfer. Byte-level plan storage is checked at the claim. An unclaimed upload can be claimed until an hour after `expires_at` and is removed later. A `.zip` is refused (`invalid_input`): extract it and ingest the files individually. A retried claim returns the existing job, so `attributes` passed on the retry are not applied. The mint answers `501` (`upload_unsupported`) on a deployment without signed uploads.
