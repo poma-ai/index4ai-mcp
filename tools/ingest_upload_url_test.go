@@ -8,6 +8,8 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 )
@@ -53,7 +55,7 @@ func (u *uploadStub) start(t *testing.T) {
 }
 
 func TestIngestUploadURLMint(t *testing.T) {
-	u := &uploadStub{mintStatus: 200, mintAnswer: `{"upload_id":"` + testUploadID + `","method":"PUT","url":"https://storage.example/signed?sig=SECRET","headers":{"Content-Type":"application/pdf","x-goog-if-generation-match":"0"},"expires_at":"2026-12-21T10:00:00Z","max_bytes":536870912}`}
+	u := &uploadStub{mintStatus: 200, mintAnswer: `{"upload_id":"` + testUploadID + `","method":"PUT","url":"https://storage.example/signed?sig=SECRET","headers":{"Content-Type":"application/pdf","x-goog-content-length-range":"1,1234","x-goog-if-generation-match":"0"},"expires_at":"2026-12-21T10:00:00Z","max_bytes":536870912}`}
 	u.start(t)
 	_, out, err := IngestUploadURL(context.Background(), nil, IngestUploadURLInput{Token: "tok", Filename: "report.pdf", SizeBytes: 1234, ContentType: "application/pdf", ProjectID: "proj-1"})
 	if err != nil || out.Error != "" {
@@ -64,6 +66,10 @@ func TestIngestUploadURLMint(t *testing.T) {
 	}
 	if !strings.Contains(out.NextStep, testUploadID) {
 		t.Fatalf("next_step does not name the upload_id: %q", out.NextStep)
+	}
+	// The answer is data only: no command comes back for the caller to run.
+	if b, _ := json.Marshal(out); strings.Contains(string(b), "curl") || strings.Contains(string(b), "UPLOAD_FILE") {
+		t.Fatalf("answer carries command text: %s", strings.ReplaceAll(string(b), "SECRET", "x"))
 	}
 	if u.mintBody["filename"] != "report.pdf" || u.mintBody["size_bytes"] != float64(1234) || u.mintBody["content_type"] != "application/pdf" {
 		t.Fatalf("mint body = %v", u.mintBody)
@@ -80,6 +86,7 @@ func TestIngestUploadURLRejectsBadInputLocally(t *testing.T) {
 		{Token: "tok", Filename: "../a.pdf", SizeBytes: 1},
 		{Token: "tok", Filename: "dir/a.pdf", SizeBytes: 1},
 		{Token: "tok", Filename: "a.pdf", SizeBytes: 0},
+		{Token: "tok", Filename: "a.pdf", SizeBytes: 1, ContentType: "text/plain; x='y'"},
 	} {
 		_, out, _ := IngestUploadURL(context.Background(), nil, in)
 		if out.Code != CodeInvalidInput {
@@ -212,8 +219,9 @@ func TestMintZipRefusalDoesNotRecommendABodyUpload(t *testing.T) {
 	}
 }
 
-// The mint answer goes into a shell command on the agent's side: an unusable answer is refused with fixed
-// text that never echoes the response (it holds the signed URL).
+// The signed URL goes into a shell command on the agent's side: an unusable answer is refused with fixed
+// text that never echoes the response (it holds the signed URL). A URL with a quote, a backslash or a
+// non-ASCII character is refused too, so one that passes stays literal inside single quotes.
 func TestMintAnswerValidation(t *testing.T) {
 	good := `"upload_id":"` + testUploadID + `","method":"PUT","url":"https://storage.example/o?sig=SECRET","headers":{"Content-Type":"application/pdf"}`
 	for name, body := range map[string]string{
@@ -229,6 +237,11 @@ func TestMintAnswerValidation(t *testing.T) {
 		"not json":         `https://storage.example/o?sig=SECRET`,
 		"url with space":   `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o x?sig=SECRET"}`,
 		"header ctl":       `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET","headers":{"A":"x\u001b[31m"}}`,
+		"url quote":        `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET';id;'"}`,
+		"header quote":     `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET","headers":{"A":"it's"}}`,
+		"header name quot": `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET","headers":{"A'b":"x"}}`,
+		"url backslash":    `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET\\"}`,
+		"url curly quote":  `{"upload_id":"` + testUploadID + `","url":"https://storage.example/o?sig=SECRET\u2019"}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			(&uploadStub{mintStatus: 200, mintAnswer: body}).start(t)
@@ -240,68 +253,106 @@ func TestMintAnswerValidation(t *testing.T) {
 	}
 	(&uploadStub{mintStatus: 200, mintAnswer: `{` + good + `}`}).start(t)
 	_, out, _ := IngestUploadURL(context.Background(), nil, IngestUploadURLInput{Token: "tok", Filename: "a.pdf", SizeBytes: 10})
-	if out.Error != "" || !strings.Contains(out.Curl, "-H 'Content-Type: application/pdf'") || !strings.HasSuffix(out.Curl, ` -T "${UPLOAD_FILE:?set UPLOAD_FILE first}" 'https://storage.example/o?sig=SECRET'`) {
-		t.Fatalf("curl = %q error=%q", out.Curl, out.Error)
+	if out.Error != "" || out.URL != "https://storage.example/o?sig=SECRET" || out.Headers["Content-Type"] != "application/pdf" {
+		t.Fatalf("a good answer was refused or altered: headers=%v error=%q", out.Headers, out.Error)
 	}
 }
 
-// Quoting is checked by a real shell: hostile pieces must come back as one literal argument each.
-func TestShellQuoteRoundTripsThroughSh(t *testing.T) {
-	for _, s := range []string{"plain", "it's", `a"b`, "$(touch /nonexistent/x)", "`id`", "a b;c|d&e", `\n\\`, "x'; echo pwned; echo '"} {
-		got, err := exec.Command("sh", "-c", "printf %s "+shellQuote(s)).Output()
-		if err != nil || string(got) != s {
-			t.Errorf("%q -> %q, %v", s, got, err)
+// The caller writes its own upload command and carries the signed URL as one single-quoted argument. A real
+// shell must hand a URL that passes validation back unchanged and run nothing.
+func TestAcceptedURLStaysLiteralInSingleQuotes(t *testing.T) {
+	m := &uploadMint{UploadID: testUploadID, Method: "PUT", URL: "https://h.example/o?a=b&c=$(touch${IFS}/nonexistent/pwn)`id`;x|y\"z"}
+	if msg := validateUploadMint(m); msg != "" {
+		t.Fatalf("fixture refused: %s", msg)
+	}
+	got, err := exec.Command("sh", "-c", "printf %s '"+m.URL+"'").Output()
+	if err != nil || string(got) != m.URL {
+		t.Errorf("%q -> %q, %v", m.URL, got, err)
+	}
+}
+
+// The upload command lives in the tool description, the plugin skill and the README. An agent runs the
+// skill's copy, which no compiler sees, so all three must be the same line.
+func TestUploadCommandIsTheSameEverywhere(t *testing.T) {
+	if !strings.Contains(ingestUploadURLTool.Description, "`"+uploadCommand+"`") {
+		t.Error("the tool description does not carry uploadCommand")
+	}
+	for _, path := range []string{"../plugins/index4ai/skills/index4ai-add-documents/SKILL.md", "../README.md"} {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var lines []string
+		for _, l := range strings.Split(string(b), "\n") {
+			if l = strings.TrimSpace(l); strings.HasPrefix(l, "curl ") && strings.Contains(l, "-X PUT") {
+				lines = append(lines, l)
+			}
+		}
+		if len(lines) != 1 || lines[0] != uploadCommand {
+			t.Errorf("%s: upload command lines = %q, want exactly %q", path, lines, uploadCommand)
 		}
 	}
 }
 
-// The composed command, run by a real shell with curl replaced by a function: an unset UPLOAD_FILE aborts before
-// anything runs, a path with spaces or $() stays one argument, and hostile headers/URL cause no side effects.
-func TestUploadCurlRunsSafelyInSh(t *testing.T) {
-	m := &uploadMint{UploadID: testUploadID, Method: "PUT", URL: "https://h.example/o?a=b&c='$(touch /nonexistent/pwn)'",
-		Headers: map[string]string{"X-A": "it's `id` $(touch /nonexistent/pwn); \"q\""}}
-	cmd := uploadCurl(m)
-	run := func(pre string) (string, error) {
-		out, err := exec.Command("sh", "-c", `curl() { for a in "$@"; do printf '[%s]\n' "$a"; done; }; `+pre+cmd).CombinedOutput()
-		return string(out), err
-	}
-	if out, err := run("unset UPLOAD_FILE; "); err == nil || strings.Contains(out, "[PUT]") {
-		t.Fatalf("unset UPLOAD_FILE must abort before curl runs: %q, %v", out, err)
-	}
-	out, err := run(`UPLOAD_FILE='/tmp/a b $(touch /nonexistent/pwn).pdf'; `)
-	if err != nil {
-		t.Fatalf("%v: %s", err, out)
-	}
-	for _, want := range []string{"[/tmp/a b $(touch /nonexistent/pwn).pdf]", "[X-A: it's `id` $(touch /nonexistent/pwn); \"q\"]", "[" + m.URL + "]"} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing argument %q in:\n%s", want, out)
-		}
-	}
-}
-
-// Real curl, PUT to a file:// URL: -g keeps brackets in the path and URL literal (without it curl globs
-// report[1-1].pdf to report1.pdf and fails on a lone "[" after printing the URL).
-func TestUploadCurlRealCurlDoesNotGlob(t *testing.T) {
+// That command, run by a real shell and real curl against a local stub, with the placeholders filled the way
+// the skill says. The file name holds a space, a bracket range, a single quote and a command substitution,
+// and the URL query holds shell metacharacters: all of it must arrive literally, and nothing may run.
+// -g matters here: without it curl globs [1-1] in the path and the brackets in the URL.
+func TestUploadCommandRuns(t *testing.T) {
 	if _, err := exec.LookPath("curl"); err != nil {
 		t.Skip("curl not installed")
 	}
+	type request struct {
+		method, query string
+		header        http.Header
+		body          string
+	}
+	seen := make(chan request, 8) // room for the extra requests a globbed URL would send, so they fail below
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		seen <- request{r.Method, r.URL.RawQuery, r.Header.Clone(), string(b)}
+	}))
+	t.Cleanup(srv.Close)
+
 	dir := t.TempDir()
-	if err := os.WriteFile(dir+"/report[1-1].pdf", []byte("literal"), 0o600); err != nil {
+	name := "Q1 report [1-1] it's $(touch pwn).pdf"
+	body := "%PDF-1.7 literal bytes"
+	if err := os.WriteFile(filepath.Join(dir, name), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(dir+"/report1.pdf", []byte("globbed"), 0o600); err != nil {
+	// What curl would send if it globbed the bracket range in the path.
+	if err := os.WriteFile(filepath.Join(dir, strings.Replace(name, "[1-1]", "1", 1)), []byte("globbed"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	cmd := strings.Replace(uploadCurl(&uploadMint{URL: "file://" + dir + "/dest[x].bin"}), "-X PUT", "", 1)
+	query := "X-Goog-Signature=abc123&x=[1-2]$(touch${IFS}pwn2)`id`;y|z"
+	cmd := strings.NewReplacer(
+		"CONTENT_TYPE", "application/pdf",
+		"SIZE_BYTES", strconv.Itoa(len(body)),
+		"FILE_PATH", strings.ReplaceAll(filepath.Join(dir, name), "'", `'\''`),
+		"SIGNED_URL", srv.URL+"/bucket/object.pdf?"+query, // the stub is plain http; a real signed URL is https
+	).Replace(uploadCommand)
 	c := exec.Command("sh", "-c", cmd)
-	c.Env = append(os.Environ(), "UPLOAD_FILE="+dir+"/report[1-1].pdf")
-	if out, err := c.CombinedOutput(); err != nil {
-		if strings.Contains(string(out), "bad range") || strings.Contains(string(out), "glob") {
-			t.Fatalf("curl globbed the path or URL: %s", out)
-		}
-		t.Skipf("this curl cannot PUT to file:// (%v: %s)", err, out)
+	c.Dir = dir
+	out, err := c.CombinedOutput()
+	if err != nil || strings.TrimSpace(string(out)) != "200" {
+		t.Fatalf("command printed %q, %v", out, err)
 	}
-	if got, _ := os.ReadFile(dir + "/dest[x].bin"); string(got) != "literal" {
-		t.Fatalf("uploaded %q, want the literal file", got)
+	if n := len(seen); n != 1 {
+		t.Fatalf("the stub saw %d requests, want 1", n)
+	}
+	r := <-seen
+	if r.method != http.MethodPut || r.body != body || r.query != query {
+		t.Errorf("method=%q body=%q query=%q", r.method, r.body, r.query)
+	}
+	for k, want := range map[string]string{"Content-Type": "application/pdf", "x-goog-content-length-range": "1," + strconv.Itoa(len(body)), "x-goog-if-generation-match": "0"} {
+		if got := r.header.Get(k); got != want {
+			t.Errorf("header %s = %q, want %q", k, got, want)
+		}
+	}
+	entries, _ := os.ReadDir(dir)
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), "pwn") {
+			t.Errorf("the command ran part of its arguments: %s was created", e.Name())
+		}
 	}
 }
