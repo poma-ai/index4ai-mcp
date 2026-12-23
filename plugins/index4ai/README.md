@@ -49,9 +49,29 @@ Prefer an API key over OAuth? Add headers:
 }
 ```
 
-The server is hosted only, so it cannot read files on your machine. Ingest remote
-documents by `url` and small ones by `file_base64`; large local files go through
-a signed upload (`index4ai_ingest_upload_url`) or `POST https://mcp.index4.ai/ingest-upload` (see the ingest skill).
+The server is hosted only, so it cannot read files on your machine.
+
+## What the skills send and run
+
+Everything the skills send goes to index4.ai:
+
+- Documents you add, and only the files, folders and URLs you name: a small file as
+  `file_base64`, or a remote document as its `url`, which index4.ai fetches. The file name
+  and any attributes you set go with them.
+- Search questions and filters, plus the document, job and project ids a request needs.
+
+Requests carry your index4.ai credential.
+
+A large local file is uploaded by the agent with one `curl` command, to a short-lived
+`https` address for index4.ai storage that `index4ai_ingest_upload_url` returns. Its name,
+size and type are sent first, to get that address. If that is not possible, the file goes
+by `POST` to `https://mcp.index4.ai/ingest-upload` or `https://api.index4.ai` with your API
+key: the agent runs that only if a key is available to it, and otherwise gives you the
+command to run.
+
+On your machine the skills only read the files you name, including their size, and run one
+of the uploads above. They save no files: search results and document lists come back from
+index4.ai through the tools.
 
 ## Tools the plugin exposes
 

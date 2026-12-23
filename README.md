@@ -2,7 +2,7 @@
 
 A hosted [Model Context Protocol](https://modelcontextprotocol.io) server for the [index4.ai](https://index4.ai) context engine. Ingest documents and run semantic search from any MCP client (Claude Code, Claude Desktop, Cursor, or your own agent).
 
-The server is meant to run at **`https://mcp.index4.ai`** (dev: `https://mcp-dev.index4.ai`). It talks to the index4.ai API at `https://api.index4.ai/v1`. There is no local or stdio mode.
+The server runs at **`https://mcp.index4.ai`** and talks to the index4.ai API at `https://api.index4.ai/v1`. There is no local or stdio mode.
 
 ## Connect your agent
 
@@ -31,7 +31,7 @@ Auth is OAuth 2.0. On first connect the client gets a `401` with a `WWW-Authenti
 }
 ```
 
-To use an API key instead of OAuth, add `"headers": { "x-api-key": "your-api-key" }` (or `"Authorization": "Bearer your-api-key"`). Keys are created in the index4.ai console (`console.index4.ai`, dev `console-dev.index4.ai`; the prod console is not live yet).
+To use an API key instead of OAuth, add `"headers": { "x-api-key": "your-api-key" }` (or `"Authorization": "Bearer your-api-key"`). Keys are created in the index4.ai console (`console.index4.ai`).
 
 ## Agent plugin
 
@@ -58,7 +58,7 @@ To use an API key instead of OAuth, add `"headers": { "x-api-key": "your-api-key
 | `index4ai_attributes` | Typed attribute names declared in the project, their types and `max_names`. Call before passing `attributes` to an ingest tool and before building `attribute_filters`. |
 | `index4ai_projects` | Accessible projects with their `project_id`. With a project API key, just the bound project. |
 
-Every tool accepts an optional `token` (overrides the header credential). All except `index4ai_explain`, `index4ai_ingest_resume`, `index4ai_jobs_status` and `index4ai_projects` accept an optional `project_id`, needed only with an account-level key.
+Every tool except `index4ai_explain` accepts an optional `token` (overrides the header credential). All except `index4ai_explain`, `index4ai_ingest_resume`, `index4ai_jobs_status` and `index4ai_projects` accept an optional `project_id`, needed only with an account-level key.
 
 ### `index4ai_ingest_batch` arguments
 
@@ -108,7 +108,7 @@ On error the MCP result has `isError: true`, a prose `error`, and a stable `code
 
 ### Signed upload (`index4ai_ingest_upload_url`)
 
-For a large local file with no public URL. The bytes go from the caller's machine to the index4.ai input bucket and never pass through this server or a model context.
+For a large local file with no public URL. The bytes go from the caller's machine straight to index4.ai storage and never pass through this server or a model context.
 
 1. `index4ai_ingest_upload_url` with `filename` and the exact `size_bytes` (and optionally `content_type`). The answer has `upload_id`, `method` (`PUT`), `url`, `headers`, `expires_at` and `max_bytes` (512 MiB by default). It is data only: no command comes back. The server refuses an answer that is not an https URL with `PUT` and plain headers, or whose URL holds a quote, a backslash or a non-ASCII character (`parse_error`).
 2. From a POSIX shell (sh, bash, zsh) on the machine that holds the file, upload it with a command you write yourself:
@@ -140,18 +140,18 @@ curl -sS -X POST "https://mcp.index4.ai/ingest-upload?filename=report.pdf" -H "x
 
 ## Deployment
 
-The image is built and pushed to `ghcr.io/poma-ai/index4ai-mcp:<short-sha>` on pushes to `main` that change image inputs (`.github/workflows/docker-publish.yml`). The container listens on `:8080`: MCP at `/`, health at `GET /health`, protected-resource metadata at `GET /.well-known/oauth-protected-resource`.
+The server listens on `:8080`: MCP at `/`, health at `GET /health`, protected-resource metadata at `GET /.well-known/oauth-protected-resource`.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `POMA_API_BASE_URL` | `https://api.index4.ai` | index4.ai API host. Only the origin is used; calls go to `<origin>/v1` on an index4.ai host, `<origin>/index4ai/v1` on any other. Dev: `https://api-dev.index4.ai`. |
+| `POMA_API_BASE_URL` | `https://api.index4.ai` | index4.ai API host. Only the origin is used; calls go to `<origin>/v1` on an index4.ai host, `<origin>/index4ai/v1` on any other. |
 | `POMA_STATUS_API_BASE_URL` | API host + `/status/v1` | Job-status SSE service. |
-| `POMA_AUTH_SERVER_URL` | derived | OAuth authorization server advertised in the protected-resource metadata. Must be the issuer the api reports, which is the poma-ai.com host of the same environment even on the index4.ai hosts. Unset, it is derived from `POMA_API_BASE_URL` (`api-dev.index4.ai` → `https://api-dev.poma-ai.com`), falling back to `https://api.poma-ai.com`. |
+| `POMA_AUTH_SERVER_URL` | derived | OAuth authorization server advertised in the protected-resource metadata. Must be the issuer the api reports, which is the matching poma-ai.com host even on the index4.ai hosts. Unset, it is derived from `POMA_API_BASE_URL` (an `index4.ai` host maps to the same name on `poma-ai.com`; any other host is used as is), or is `https://api.poma-ai.com` when that is unset too. |
 | `POMA_API_JWT_SECRET` | unset | Enables local verification of OAuth bearer JWTs (HMAC-SHA256, `aud`, `exp`, `typ`). Must match the api. Requires `POMA_MCP_RESOURCE`. |
 | `POMA_MCP_RESOURCE` | unset | The MCP's public URI, checked against the token `aud`. |
-| `POMA_MCP_PUBLIC_URL` | `http://localhost:<port>` | Public base URL used in the metadata and the `WWW-Authenticate` challenge. Required behind the gateway: forwarded headers are not trusted. |
-| `POMA_CONSOLE_URL` | `https://console.index4.ai` | Console linked from error messages. Dev: `https://console-dev.index4.ai`. |
-| `GRILL_INGEST_MAX_BYTES` | 512 MiB | Max ingest payload; `0` = unlimited. `/ingest-upload` buffers the whole body in memory, so keep this well below the pod memory limit. |
+| `POMA_MCP_PUBLIC_URL` | `http://localhost:<port>` | Public base URL used in the metadata and the `WWW-Authenticate` challenge. Required behind a proxy: forwarded headers are not trusted. |
+| `POMA_CONSOLE_URL` | `https://console.index4.ai` | Console linked from error messages. |
+| `GRILL_INGEST_MAX_BYTES` | 512 MiB | Max ingest payload; `0` = unlimited. `/ingest-upload` buffers the whole body in memory, so keep this well below the memory available to the server. |
 | `GRILL_MCP_MAX_BODY_BYTES` | 16 MiB | Max MCP request body; a smaller `GRILL_INGEST_MAX_BYTES` lowers it. `0` = unlimited. Exceeding it returns a plain-text `413`. |
 | `GRILL_TRUSTED_ORIGINS` | unset | Comma-separated origins allowed to make cross-origin state-changing requests. Only browser pages calling the server directly need this; non-browser MCP clients send neither `Sec-Fetch-Site` nor `Origin` and are always allowed. A sibling subdomain counts as cross-origin. |
 
